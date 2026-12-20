@@ -31,6 +31,8 @@ const SCREENS = [
   { id: 'auth', url: '/?demo=auth', hasTable: false, hasTimer: false, yourTurn: false },
   { id: 'profile', url: '/?demo=profile', hasTable: false, hasTimer: false, yourTurn: false },
   { id: 'leaderboard', url: '/?demo=leaderboard', hasTable: false, hasTimer: false, yourTurn: false },
+  { id: 'settings', url: '/?demo=settings', hasTable: false, hasTimer: false, yourTurn: false },
+  { id: 'admin', url: '/?demo=admin', hasTable: false, hasTimer: false, yourTurn: false },
 ] as const;
 
 function rectsOverlap(
@@ -110,6 +112,15 @@ for (const vp of VIEWPORTS) {
         if (screen.id === 'leaderboard') {
           await expect(page.getByTestId('leaderboard-modal')).toBeVisible();
           await expect(page.getByText('Win Rate (5+ Games)')).toBeVisible();
+        }
+        if (screen.id === 'settings') {
+          await expect(page.getByTestId('settings-modal')).toBeVisible();
+          await expect(page.getByTestId('toggle-reduce-motion')).toBeVisible();
+          await expect(page.getByTestId('toggle-large-text')).toBeVisible();
+        }
+        if (screen.id === 'admin') {
+          await expect(page.getByTestId('admin-modal')).toBeVisible();
+          await expect(page.getByTestId('admin-room-NINJ')).toBeVisible();
         }
 
         if (screen.hasTable) {

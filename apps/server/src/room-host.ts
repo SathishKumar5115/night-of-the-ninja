@@ -6,12 +6,14 @@ import {
 } from '@notn/engine';
 import {
   ClientMessageSchema,
+  type RoomRegistryStatus,
   type RoomSettings,
   type ServerMessage,
   type WaitingGuestInfo,
 } from '@notn/shared';
 import type { MatchPlayerStatCommit } from './accounts-service.js';
 import { generateRejoinCode, normalizeRejoinCode } from './room-code.js';
+import type { RoomRegistryMember, RoomRegistrySnapshot } from './room-registry.js';
 
 export interface RoomStorageAdapter {
   get<T>(key: string): Promise<T | undefined>;
@@ -38,6 +40,16 @@ export interface RoomConnection {
   setMeta(meta: ConnectionMeta): void;
 }
 
+export interface RoomLifecycleState {
+  created: boolean;
+  status: 'ACTIVE' | 'EXPIRED' | 'CLOSED';
+  kickedTokens: string[];
+  kickedAccountIds: string[];
+  lastActivityAt: number;
+  allDisconnectedSince: number | null;
+  expireAt: number | null;
+}
+
 export interface RoomHostOptions {
   roomCode: string;
   storage: RoomStorageAdapter;
@@ -45,6 +57,21 @@ export interface RoomHostOptions {
   now?: () => number;
   seed?: number;
   settings?: Partial<RoomSettings>;
+  /** When true, reject connections unless markCreated() was called (prevents phantom rooms on typo'd codes) */
+  requireCreated?: boolean;
+  /** Expiry window when an empty LOBBY has zero connected sockets (default: 15 min) */
+  emptyLobbyExpireMs?: number;
+  /** Expiry window when an empty IN_PROGRESS room has zero connected sockets (default: 30 min) */
+  emptyGameExpireMs?: number;
+  /** Expiry window when a GAME_OVER room has zero connected sockets (default: 10 min) */
+  gameOverExpireMs?: number;
+  /** Optional check enforcing one active room per account/browser */
+  onCheckActiveRoom?: (opts: {
+    accountId: string | null;
+    sessionToken: string;
+  }) => Promise<string | null> | string | null;
+  /** Called on state/connection updates to keep the D1 room registry in sync (public info ONLY) */
+  onRegistrySync?: (snapshot: RoomRegistrySnapshot) => Promise<void> | void;
   /** Called once when the match reaches GAME_OVER to persist logged-in players' stats */
   onGameOver?: (commits: MatchPlayerStatCommit[]) => Promise<void> | void;
 }
@@ -54,6 +81,11 @@ const STORAGE_KEY_SESSIONS = 'sessions';
 const STORAGE_KEY_REJOIN_CODES = 'rejoinCodes';
 const STORAGE_KEY_ACCOUNT_SEATS = 'accountSeats';
 const STORAGE_KEY_STATS_RECORDED = 'statsRecorded';
+const STORAGE_KEY_LIFECYCLE = 'roomLifecycle';
+
+const DEFAULT_EMPTY_LOBBY_EXPIRE_MS = 15 * 60 * 1000;
+const DEFAULT_EMPTY_GAME_EXPIRE_MS = 30 * 60 * 1000;
+const DEFAULT_GAME_OVER_EXPIRE_MS = 10 * 60 * 1000;
 
 const SERVER_ONLY_ACTION_TYPES = new Set([
   'JOIN_PLAYER',
@@ -78,13 +110,6 @@ function sendMsg(conn: RoomConnection, msg: ServerMessage): void {
 /**
  * Authoritative room controller shared between the Cloudflare Durable Object
  * (`GameRoom`) and deterministic in-memory server tests.
- *
- * Security & persistence guarantees:
- * - Every client message is validated with Zod (`ClientMessageSchema` / `GameActionSchema`).
- * - Every action's `playerId` must match the socket's authenticated seat binding.
- * - Every socket receives ONLY `projectStateForPlayer(state, itsPlayerId)`.
- * - Full state + session map are persisted to Durable Object storage on every transition.
- * - Phase/beat/reaction timers run via Durable Object alarms (`setAlarm` / `onAlarm`).
  */
 export class RoomHost {
   private readonly roomCode: string;
@@ -93,6 +118,12 @@ export class RoomHost {
   private readonly now: () => number;
   private readonly initialSeed?: number;
   private readonly initialSettings?: Partial<RoomSettings>;
+  private readonly requireCreated: boolean;
+  private readonly emptyLobbyExpireMs: number;
+  private readonly emptyGameExpireMs: number;
+  private readonly gameOverExpireMs: number;
+  private readonly onCheckActiveRoom?: RoomHostOptions['onCheckActiveRoom'];
+  private readonly onRegistrySync?: RoomHostOptions['onRegistrySync'];
   private readonly onGameOver?: (commits: MatchPlayerStatCommit[]) => Promise<void> | void;
 
   private loaded = false;
@@ -101,6 +132,7 @@ export class RoomHost {
   private rejoinCodeToPlayerId: Record<string, string> = {};
   private accountIdToPlayerId: Record<string, string> = {};
   private statsRecorded = false;
+  private lifecycle!: RoomLifecycleState;
 
   constructor(options: RoomHostOptions) {
     this.roomCode = options.roomCode.toUpperCase();
@@ -109,6 +141,12 @@ export class RoomHost {
     this.now = options.now ?? (() => Date.now());
     this.initialSeed = options.seed;
     this.initialSettings = options.settings;
+    this.requireCreated = options.requireCreated ?? false;
+    this.emptyLobbyExpireMs = options.emptyLobbyExpireMs ?? DEFAULT_EMPTY_LOBBY_EXPIRE_MS;
+    this.emptyGameExpireMs = options.emptyGameExpireMs ?? DEFAULT_EMPTY_GAME_EXPIRE_MS;
+    this.gameOverExpireMs = options.gameOverExpireMs ?? DEFAULT_GAME_OVER_EXPIRE_MS;
+    this.onCheckActiveRoom = options.onCheckActiveRoom;
+    this.onRegistrySync = options.onRegistrySync;
     this.onGameOver = options.onGameOver;
   }
 
@@ -123,13 +161,24 @@ export class RoomHost {
       STORAGE_KEY_ACCOUNT_SEATS,
     );
     const savedStatsRecorded = await this.storage.get<boolean>(STORAGE_KEY_STATS_RECORDED);
+    const savedLifecycle = await this.storage.get<RoomLifecycleState>(STORAGE_KEY_LIFECYCLE);
 
+    const nowMs = this.now();
     if (savedState) {
       this.state = savedState;
       this.tokenToPlayerId = savedSessions ?? {};
       this.rejoinCodeToPlayerId = savedRejoinCodes ?? {};
       this.accountIdToPlayerId = savedAccountSeats ?? {};
       this.statsRecorded = Boolean(savedStatsRecorded);
+      this.lifecycle = savedLifecycle ?? {
+        created: true,
+        status: 'ACTIVE',
+        kickedTokens: [],
+        kickedAccountIds: [],
+        lastActivityAt: nowMs,
+        allDisconnectedSince: null,
+        expireAt: null,
+      };
     } else {
       this.state = createInitialGameState({
         roomCode: this.roomCode,
@@ -140,14 +189,62 @@ export class RoomHost {
       this.rejoinCodeToPlayerId = {};
       this.accountIdToPlayerId = {};
       this.statsRecorded = false;
-      await this.persist();
+      this.lifecycle = savedLifecycle ?? {
+        created: !this.requireCreated,
+        status: 'ACTIVE',
+        kickedTokens: [],
+        kickedAccountIds: [],
+        lastActivityAt: nowMs,
+        allDisconnectedSince: null,
+        expireAt: null,
+      };
+      if (this.lifecycle.created) {
+        await this.persist();
+      }
     }
     this.loaded = true;
+  }
+
+  /** Marks a newly provisioned room as officially created (via POST /api/rooms). */
+  async markCreated(): Promise<void> {
+    await this.ensureLoaded();
+    const nowMs = this.now();
+    this.lifecycle.created = true;
+    this.lifecycle.status = 'ACTIVE';
+    this.lifecycle.lastActivityAt = nowMs;
+    this.lifecycle.allDisconnectedSince = nowMs;
+    this.lifecycle.expireAt = nowMs + this.emptyLobbyExpireMs;
+    await this.persist();
+    await this.syncAlarm();
+    await this.syncRegistry();
+  }
+
+  /** Admin action: forcibly close a stuck room, disconnect all clients, and free member locks. */
+  async closeByAdmin(reason = 'This room was closed by an administrator.'): Promise<void> {
+    await this.ensureLoaded();
+    this.lifecycle.status = 'CLOSED';
+    this.lifecycle.expireAt = null;
+    this.lifecycle.lastActivityAt = this.now();
+
+    for (const conn of this.getConnections()) {
+      sendMsg(conn, { type: 'ROOM_CLOSED', reason });
+      conn.setMeta({ playerId: null, sessionToken: null, guestName: null });
+      conn.close(4003, reason);
+    }
+
+    await this.storage.deleteAlarm();
+    await this.persist();
+    await this.syncRegistry();
   }
 
   /** Exposed strictly for server-side diagnostics / unit tests (never sent to clients). */
   getAuthoritativeState(): GameState {
     return this.state;
+  }
+
+  /** Exposed strictly for server-side diagnostics / unit tests. */
+  getLifecycleForTest(): Readonly<RoomLifecycleState> {
+    return { ...this.lifecycle };
   }
 
   /** Exposed strictly for server-side wire-leak tests (never broadcast). */
@@ -161,14 +258,85 @@ export class RoomHost {
     await this.storage.put(STORAGE_KEY_REJOIN_CODES, this.rejoinCodeToPlayerId);
     await this.storage.put(STORAGE_KEY_ACCOUNT_SEATS, this.accountIdToPlayerId);
     await this.storage.put(STORAGE_KEY_STATS_RECORDED, this.statsRecorded);
+    await this.storage.put(STORAGE_KEY_LIFECYCLE, this.lifecycle);
   }
 
-  private revokeAccountsForPlayer(playerId: string): void {
+  private computeRegistryStatus(): RoomRegistryStatus {
+    if (this.lifecycle.status === 'CLOSED') return 'CLOSED';
+    if (this.lifecycle.status === 'EXPIRED') return 'EXPIRED';
+    if (this.state.phase === 'LOBBY') return 'LOBBY';
+    if (this.state.phase === 'GAME_OVER') return 'GAME_OVER';
+    return 'IN_PROGRESS';
+  }
+
+  private async syncRegistry(): Promise<void> {
+    if (!this.onRegistrySync || !this.lifecycle.created) return;
+
+    const playerToAccount = new Map<string, string>();
+    for (const [accId, pid] of Object.entries(this.accountIdToPlayerId)) {
+      playerToAccount.set(pid, accId);
+    }
+    const playerToToken = new Map<string, string>();
+    for (const [tok, pid] of Object.entries(this.tokenToPlayerId)) {
+      playerToToken.set(pid, tok);
+    }
+
+    const members: RoomRegistryMember[] = this.state.players.map((p) => ({
+      playerId: p.id,
+      accountId: playerToAccount.get(p.id) ?? null,
+      sessionToken: playerToToken.get(p.id) ?? null,
+    }));
+
+    const snapshot: RoomRegistrySnapshot = {
+      roomCode: this.roomCode,
+      status: this.computeRegistryStatus(),
+      phase: this.state.phase,
+      roundNumber: this.state.round?.number ?? this.state.lastRoundSummary?.roundNumber ?? 0,
+      // Strictly public player info ONLY (name, connected, isHost)
+      players: this.state.players.map((p) => ({
+        name: p.name,
+        connected: p.connected,
+        isHost: p.id === this.state.hostId,
+      })),
+      lastActivityAt: this.lifecycle.lastActivityAt,
+      members,
+    };
+
+    try {
+      await this.onRegistrySync(snapshot);
+    } catch {
+      // Never break live room flow if registry sync fails transiently
+    }
+  }
+
+  private revokeTokensForPlayer(playerId: string): string[] {
+    const revoked: string[] = [];
+    for (const [tok, pid] of Object.entries(this.tokenToPlayerId)) {
+      if (pid === playerId) {
+        revoked.push(tok);
+        delete this.tokenToPlayerId[tok];
+      }
+    }
+    return revoked;
+  }
+
+  private revokeRejoinCodesForPlayer(playerId: string): void {
+    for (const [code, pid] of Object.entries(this.rejoinCodeToPlayerId)) {
+      if (pid === playerId) {
+        delete this.rejoinCodeToPlayerId[code];
+      }
+    }
+  }
+
+  private revokeAccountsForPlayer(playerId: string): string[] {
+    const revoked: string[] = [];
     for (const [accId, pid] of Object.entries(this.accountIdToPlayerId)) {
       if (pid === playerId) {
+        revoked.push(accId);
         delete this.accountIdToPlayerId[accId];
       }
     }
+    return revoked;
   }
 
   private async maybeRecordMatchStats(): Promise<void> {
@@ -213,22 +381,6 @@ export class RoomHost {
     }
   }
 
-  private revokeTokensForPlayer(playerId: string): void {
-    for (const [tok, pid] of Object.entries(this.tokenToPlayerId)) {
-      if (pid === playerId) {
-        delete this.tokenToPlayerId[tok];
-      }
-    }
-  }
-
-  private revokeRejoinCodesForPlayer(playerId: string): void {
-    for (const [code, pid] of Object.entries(this.rejoinCodeToPlayerId)) {
-      if (pid === playerId) {
-        delete this.rejoinCodeToPlayerId[code];
-      }
-    }
-  }
-
   private getRejoinCodeForPlayer(playerId: string): string {
     for (const [code, pid] of Object.entries(this.rejoinCodeToPlayerId)) {
       if (pid === playerId) return code;
@@ -244,6 +396,16 @@ export class RoomHost {
     }
     this.rejoinCodeToPlayerId[code] = playerId;
     return code;
+  }
+
+  private countActiveHelloSockets(excludingConnId?: string): number {
+    let count = 0;
+    for (const conn of this.getConnections()) {
+      if (excludingConnId && conn.id === excludingConnId) continue;
+      const meta = conn.getMeta();
+      if (meta && meta.sessionToken) count++;
+    }
+    return count;
   }
 
   private sendHostRoster(): void {
@@ -270,8 +432,21 @@ export class RoomHost {
   }
 
   private async syncAlarm(): Promise<void> {
+    if (this.lifecycle.status !== 'ACTIVE') {
+      await this.storage.deleteAlarm();
+      return;
+    }
+
+    const candidates: number[] = [];
     if (!this.state.paused && this.state.deadline !== null) {
-      await this.storage.setAlarm(this.state.deadline);
+      candidates.push(this.state.deadline);
+    }
+    if (this.lifecycle.expireAt !== null) {
+      candidates.push(this.lifecycle.expireAt);
+    }
+
+    if (candidates.length > 0) {
+      await this.storage.setAlarm(Math.min(...candidates));
     } else {
       await this.storage.deleteAlarm();
     }
@@ -340,7 +515,30 @@ export class RoomHost {
     }
 
     if (msg.type === 'HELLO') {
-      await this.handleHello(conn, msg.sessionToken, msg.name, msg.rejoinCode, nowMs);
+      await this.handleHello(
+        conn,
+        msg.sessionToken,
+        msg.name,
+        msg.rejoinCode,
+        Boolean(msg.spectateOnly),
+        nowMs,
+      );
+      return;
+    }
+
+    if (this.lifecycle.status === 'CLOSED') {
+      sendMsg(conn, {
+        type: 'ROOM_CLOSED',
+        reason: 'This room was closed by an administrator.',
+      });
+      return;
+    }
+    if (this.lifecycle.status === 'EXPIRED') {
+      sendMsg(conn, {
+        type: 'ERROR',
+        code: 'ROOM_EXPIRED',
+        message: 'This room has expired due to inactivity.',
+      });
       return;
     }
 
@@ -373,19 +571,70 @@ export class RoomHost {
     }
   }
 
+  private markRoomActive(nowMs: number): void {
+    this.lifecycle.lastActivityAt = nowMs;
+    this.lifecycle.allDisconnectedSince = null;
+    this.lifecycle.expireAt = null;
+  }
+
   private async handleHello(
     conn: RoomConnection,
     sessionToken: string,
     name: string | undefined,
     rejoinCode: string | undefined,
+    spectateOnly: boolean,
     nowMs: number,
   ): Promise<void> {
+    // 0. Room existence / lifecycle checks
+    if (this.lifecycle.status === 'CLOSED') {
+      sendMsg(conn, {
+        type: 'ROOM_CLOSED',
+        reason: 'This room was closed by an administrator.',
+      });
+      conn.close(4003, 'Room closed');
+      return;
+    }
+    if (this.lifecycle.status === 'EXPIRED') {
+      sendMsg(conn, {
+        type: 'ERROR',
+        code: 'ROOM_EXPIRED',
+        message: 'This room has expired due to inactivity.',
+      });
+      conn.close(4004, 'Room expired');
+      return;
+    }
+    if (this.requireCreated && !this.lifecycle.created) {
+      sendMsg(conn, {
+        type: 'ERROR',
+        code: 'ROOM_NOT_FOUND',
+        message: `Room ${this.roomCode} does not exist.`,
+      });
+      conn.close(4004, 'Room not found');
+      return;
+    }
+
     const existingMeta = conn.getMeta();
     const authFields = {
       accountId: existingMeta?.accountId ?? null,
       accountDisplayName: existingMeta?.accountDisplayName ?? null,
       accountAvatarStandee: existingMeta?.accountAvatarStandee ?? null,
     };
+
+    // 0b. Kicked-player ban check (blocks rejoining via link OR rejoin code)
+    const isKicked =
+      this.lifecycle.kickedTokens.includes(sessionToken) ||
+      Boolean(
+        authFields.accountId &&
+          this.lifecycle.kickedAccountIds.includes(authFields.accountId),
+      );
+    if (isKicked) {
+      sendMsg(conn, {
+        type: 'KICKED',
+        reason: 'You were removed from this room by the host and cannot rejoin.',
+      });
+      conn.close(4002, 'Kicked from room');
+      return;
+    }
 
     // 1. Rejoin via private rejoin code from another device (takes over seat & drops old connection)
     if (rejoinCode) {
@@ -422,7 +671,9 @@ export class RoomHost {
       if (res.ok) {
         this.state = res.state;
       }
+      this.markRoomActive(nowMs);
       await this.persist();
+      await this.syncAlarm();
       sendMsg(conn, {
         type: 'WELCOME',
         playerId: targetSeat.id,
@@ -432,6 +683,7 @@ export class RoomHost {
       });
       this.broadcastViews();
       this.sendHostRoster();
+      await this.syncRegistry();
       return;
     }
 
@@ -446,7 +698,7 @@ export class RoomHost {
         this.dropExistingConnectionsForSeat(
           accountSeat.id,
           conn.id,
-          'Signed in to your seat from another device.',
+          'This seat is now open in another tab or device.',
         );
         this.revokeTokensForPlayer(accountSeat.id);
         this.tokenToPlayerId[sessionToken] = accountSeat.id;
@@ -461,7 +713,9 @@ export class RoomHost {
         if (res.ok) {
           this.state = res.state;
         }
+        this.markRoomActive(nowMs);
         await this.persist();
+        await this.syncAlarm();
         sendMsg(conn, {
           type: 'WELCOME',
           playerId: accountSeat.id,
@@ -471,6 +725,7 @@ export class RoomHost {
         });
         this.broadcastViews();
         this.sendHostRoster();
+        await this.syncRegistry();
         return;
       }
     }
@@ -485,7 +740,7 @@ export class RoomHost {
       this.dropExistingConnectionsForSeat(
         existingSeat.id,
         conn.id,
-        'Reconnected from another tab/device.',
+        'This seat is now open in another tab or device.',
       );
 
       conn.setMeta({ ...authFields, playerId: existingSeat.id, sessionToken, guestName: null });
@@ -498,7 +753,9 @@ export class RoomHost {
         this.state = res.state;
       }
       const seatRejoinCode = this.getRejoinCodeForPlayer(existingSeat.id);
+      this.markRoomActive(nowMs);
       await this.persist();
+      await this.syncAlarm();
       sendMsg(conn, {
         type: 'WELCOME',
         playerId: existingSeat.id,
@@ -508,14 +765,32 @@ export class RoomHost {
       });
       this.broadcastViews();
       this.sendHostRoster();
+      await this.syncRegistry();
       return;
     }
 
-    // 4. New player joining lobby (logged-in account uses account displayName + avatarStandee)
+    // 4. New player joining lobby (unless explicitly requesting spectateOnly)
     const joinName = authFields.accountId
       ? (authFields.accountDisplayName || name)
       : name;
-    if (joinName && this.state.phase === 'LOBBY') {
+    if (!spectateOnly && joinName && this.state.phase === 'LOBBY') {
+      // Enforce one active game per account and per browser
+      if (this.onCheckActiveRoom) {
+        const otherRoom = await this.onCheckActiveRoom({
+          accountId: authFields.accountId,
+          sessionToken,
+        });
+        if (otherRoom && otherRoom.toUpperCase() !== this.roomCode) {
+          sendMsg(conn, {
+            type: 'ALREADY_IN_ROOM',
+            activeRoomCode: otherRoom.toUpperCase(),
+            message: `You are already seated in room ${otherRoom.toUpperCase()}. Return there or leave its lobby first.`,
+          });
+          conn.close(4005, 'Already in another room');
+          return;
+        }
+      }
+
       const playerId = `p-${this.state.nextSeq}`;
       const res = applyAction(
         this.state,
@@ -539,7 +814,9 @@ export class RoomHost {
       }
       const seatRejoinCode = this.mintRejoinCodeForPlayer(playerId);
       conn.setMeta({ ...authFields, playerId, sessionToken, guestName: null });
+      this.markRoomActive(nowMs);
       await this.persist();
+      await this.syncAlarm();
       sendMsg(conn, {
         type: 'WELCOME',
         playerId,
@@ -549,16 +826,20 @@ export class RoomHost {
       });
       this.broadcastViews();
       this.sendHostRoster();
+      await this.syncRegistry();
       return;
     }
 
-    // 5. Read-only spectator / waiting guest (host can reassign a disconnected seat to them)
+    // 5. Read-only spectator / waiting guest (never takes a seat automatically)
     conn.setMeta({
       ...authFields,
       playerId: null,
       sessionToken,
       guestName: authFields.accountDisplayName ?? name ?? null,
     });
+    this.markRoomActive(nowMs);
+    await this.persist();
+    await this.syncAlarm();
     sendMsg(conn, {
       type: 'WELCOME',
       playerId: null,
@@ -626,6 +907,7 @@ export class RoomHost {
     this.tokenToPlayerId[targetMeta.sessionToken] = seat.id;
     const freshRejoinCode = this.mintRejoinCodeForPlayer(seat.id);
     targetConn.setMeta({
+      ...targetMeta,
       playerId: seat.id,
       sessionToken: targetMeta.sessionToken,
       guestName: null,
@@ -639,6 +921,7 @@ export class RoomHost {
     if (res.ok) {
       this.state = res.state;
     }
+    this.markRoomActive(nowMs);
     await this.persist();
 
     sendMsg(targetConn, {
@@ -650,6 +933,7 @@ export class RoomHost {
     });
     this.broadcastViews();
     this.sendHostRoster();
+    await this.syncRegistry();
   }
 
   private async handleClientAction(
@@ -715,13 +999,26 @@ export class RoomHost {
     }
 
     this.state = res.state;
+    this.markRoomActive(nowMs);
 
-    // If host kicked someone in lobby, revoke their session token + rejoin code + account binding and close their socket
+    // If host kicked someone in lobby, ban their session token & account from rejoining this room
     if (action.type === 'KICK_PLAYER') {
       const kickedId = action.targetPlayerId;
-      this.revokeTokensForPlayer(kickedId);
+      const revokedTokens = this.revokeTokensForPlayer(kickedId);
+      const revokedAccounts = this.revokeAccountsForPlayer(kickedId);
       this.revokeRejoinCodesForPlayer(kickedId);
-      this.revokeAccountsForPlayer(kickedId);
+
+      for (const tok of revokedTokens) {
+        if (!this.lifecycle.kickedTokens.includes(tok)) {
+          this.lifecycle.kickedTokens.push(tok);
+        }
+      }
+      for (const acc of revokedAccounts) {
+        if (!this.lifecycle.kickedAccountIds.includes(acc)) {
+          this.lifecycle.kickedAccountIds.push(acc);
+        }
+      }
+
       for (const other of this.getConnections()) {
         if (other.getMeta()?.playerId === kickedId) {
           sendMsg(other, {
@@ -750,63 +1047,110 @@ export class RoomHost {
       });
     }
 
+    // Rematch resets statsRecorded so the next completed match records fresh stats
+    if (action.type === 'REMATCH') {
+      this.statsRecorded = false;
+    }
+
     await this.persist();
     await this.syncAlarm();
     this.broadcastViews();
     this.sendHostRoster();
+    await this.syncRegistry();
     await this.maybeRecordMatchStats();
   }
 
   async onClose(conn: RoomConnection): Promise<void> {
     await this.ensureLoaded();
+    const nowMs = this.now();
     const meta = conn.getMeta();
     const playerId = meta?.playerId;
-    if (!playerId) {
-      // Waiting guest disconnected -> refresh host's waiting list
-      this.sendHostRoster();
-      return;
-    }
 
-    // Check if another active socket already took over this playerId
-    let hasOtherSocket = false;
-    for (const other of this.getConnections()) {
-      if (other.id !== conn.id && other.getMeta()?.playerId === playerId) {
-        hasOtherSocket = true;
-        break;
+    if (playerId) {
+      // Check if another active socket already took over this playerId
+      let hasOtherSocket = false;
+      for (const other of this.getConnections()) {
+        if (other.id !== conn.id && other.getMeta()?.playerId === playerId) {
+          hasOtherSocket = true;
+          break;
+        }
+      }
+      if (!hasOtherSocket) {
+        const seat = this.state.players.find((p) => p.id === playerId);
+        if (seat) {
+          const res = applyAction(
+            this.state,
+            { type: 'SET_CONNECTION', playerId, connected: false },
+            nowMs,
+          );
+          if (res.ok) {
+            this.state = res.state;
+          }
+        }
       }
     }
-    if (hasOtherSocket) return;
 
-    const seat = this.state.players.find((p) => p.id === playerId);
-    if (!seat) return;
-
-    const res = applyAction(
-      this.state,
-      { type: 'SET_CONNECTION', playerId, connected: false },
-      this.now(),
-    );
-    if (res.ok) {
-      this.state = res.state;
-      await this.persist();
-      this.broadcastViews();
+    // If nobody is connected anymore, schedule room expiration (while keeping room resumable until expiry)
+    const remainingSockets = this.countActiveHelloSockets(conn.id);
+    if (remainingSockets === 0 && this.lifecycle.status === 'ACTIVE') {
+      const ttl =
+        this.state.phase === 'LOBBY'
+          ? this.emptyLobbyExpireMs
+          : this.state.phase === 'GAME_OVER'
+            ? this.gameOverExpireMs
+            : this.emptyGameExpireMs;
+      this.lifecycle.allDisconnectedSince = nowMs;
+      this.lifecycle.expireAt = nowMs + ttl;
     }
+
+    await this.persist();
+    await this.syncAlarm();
+    this.broadcastViews();
+    this.sendHostRoster();
+    await this.syncRegistry();
   }
 
   async onAlarm(): Promise<void> {
     await this.ensureLoaded();
-    if (this.state.paused || this.state.deadline === null) return;
+    if (this.lifecycle.status !== 'ACTIVE') return;
 
-    const res = applyAction(
-      this.state,
-      { type: 'ADVANCE_TIMEOUT', stepId: this.state.stepId },
-      this.now(),
-    );
-    if (res.ok) {
-      this.state = res.state;
+    const nowMs = this.now();
+
+    // 1. Check empty-room expiration first
+    if (
+      this.lifecycle.expireAt !== null &&
+      nowMs >= this.lifecycle.expireAt &&
+      this.countActiveHelloSockets() === 0
+    ) {
+      this.lifecycle.status = 'EXPIRED';
+      this.lifecycle.expireAt = null;
+      this.lifecycle.lastActivityAt = nowMs;
+      await this.storage.deleteAlarm();
       await this.persist();
-      await this.syncAlarm();
-      this.broadcastViews();
-      await this.maybeRecordMatchStats();
+      await this.syncRegistry();
+      return;
     }
+
+    // 2. Otherwise advance active game step timer (if unpaused and deadline elapsed)
+    if (!this.state.paused && this.state.deadline !== null && nowMs >= this.state.deadline) {
+      const res = applyAction(
+        this.state,
+        { type: 'ADVANCE_TIMEOUT', stepId: this.state.stepId },
+        nowMs,
+      );
+      if (res.ok) {
+        this.state = res.state;
+        this.lifecycle.lastActivityAt = nowMs;
+        await this.persist();
+        await this.syncAlarm();
+        this.broadcastViews();
+        await this.syncRegistry();
+        await this.maybeRecordMatchStats();
+        return;
+      }
+    }
+
+    // Reschedule whichever alarm remains
+    await this.syncAlarm();
   }
 }

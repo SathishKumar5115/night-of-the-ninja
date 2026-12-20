@@ -30,6 +30,8 @@ export interface PublicPlayerView {
   profileId?: string | null;
   connected: boolean;
   alive: boolean;
+  /** Whether this player has toggled Ready in the lobby */
+  lobbyReady?: boolean;
   tokenCount: number;
   /** Only populated when publicly revealed (Thief, Judge, Troublemaker, or House Reveal/Scoring/GameOver) */
   revealedHouse: HouseCard | null;

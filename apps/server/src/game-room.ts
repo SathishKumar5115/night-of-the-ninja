@@ -13,6 +13,7 @@ import {
   type RoomConnection,
   type RoomStorageAdapter,
 } from './room-host.js';
+import { RoomRegistryService } from './room-registry.js';
 
 function wrapConnection(conn: Connection<ConnectionMeta | null>): RoomConnection {
   return {
@@ -44,8 +45,19 @@ export class GameRoom extends Server<Env> {
       this.host = new RoomHost({
         roomCode: this.name.toUpperCase(),
         storage,
+        requireCreated: Boolean(this.env.DB),
         getConnections: () =>
           Array.from(this.getConnections<ConnectionMeta | null>()).map(wrapConnection),
+        onCheckActiveRoom: async ({ accountId, sessionToken }) => {
+          if (!this.env.DB) return null;
+          const registry = new RoomRegistryService({ db: this.env.DB });
+          return registry.findActiveRoomForMember({ accountId, sessionToken });
+        },
+        onRegistrySync: async (snapshot) => {
+          if (!this.env.DB) return;
+          const registry = new RoomRegistryService({ db: this.env.DB });
+          await registry.syncRoomSnapshot(snapshot);
+        },
         onGameOver: async (commits: MatchPlayerStatCommit[]) => {
           if (!this.env.DB || commits.length === 0) return;
           const accounts = new AccountsService({
@@ -61,6 +73,38 @@ export class GameRoom extends Server<Env> {
 
   async onStart(): Promise<void> {
     await this.getHost().ensureLoaded();
+  }
+
+  /**
+   * Internal Worker-to-DO control endpoints (invoked via DO stub, never directly from public routes):
+   * - POST /internal/init: marks room officially created via POST /api/rooms
+   * - POST /internal/admin-close: closes a stuck room and disconnects all clients
+   */
+  async onRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === 'POST' && url.pathname.endsWith('/internal/init')) {
+      await this.getHost().markCreated();
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/internal/admin-close')) {
+      let reason: string | undefined;
+      try {
+        const body = (await request.json()) as { reason?: string };
+        reason = body.reason;
+      } catch {
+        // default reason
+      }
+      await this.getHost().closeByAdmin(reason);
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   async onConnect(

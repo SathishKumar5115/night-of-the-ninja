@@ -615,7 +615,16 @@ describe('Accounts, Auth, Profiles, Leaderboard, and Match Stats', () => {
     expect(lobbyAlice.avatarStandee).toBe(3);
     expect(lobbyAlice.profileId).toBe(aliceSignup.data.user.id);
 
-    // Start the game
+    // Everyone marks Ready in lobby, then host starts the game
+    for (const sock of playerSockets) {
+      await host.onMessage(
+        sock,
+        JSON.stringify({
+          type: 'ACTION',
+          action: { type: 'TOGGLE_LOBBY_READY', playerId: sock.playerId! },
+        }),
+      );
+    }
     await host.onMessage(
       aliceSock1,
       JSON.stringify({

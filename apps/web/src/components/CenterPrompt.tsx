@@ -173,11 +173,30 @@ export function CenterPrompt({
             ))}
           </ol>
 
-          <div className="relative flex justify-center pt-1">
+          <div className="relative flex flex-wrap items-center justify-center gap-2 pt-1">
+            {playerId !== null && view.hostId === playerId ? (
+              <button
+                type="button"
+                disabled={isLocked}
+                onClick={() =>
+                  dispatchAction(
+                    { type: 'REMATCH', playerId, stepId },
+                    'card-deal',
+                  )
+                }
+                className="btn-seal px-5 py-2 text-xs"
+              >
+                Play Again (Same Room)
+              </button>
+            ) : (
+              <span className="text-[0.72rem] text-moon-muted">
+                Waiting for host to start a rematch…
+              </span>
+            )}
             <button
               type="button"
               onClick={onReturnHome}
-              className="btn-seal px-5 py-2 text-xs"
+              className="btn-tab px-4 py-2 text-xs"
             >
               Back to Home
             </button>

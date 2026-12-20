@@ -1,4 +1,5 @@
 import type {
+  AdminRoomInfo,
   AuthUser,
   LeaderboardResponse,
   NinjaCard,
@@ -109,9 +110,11 @@ export interface DemoFixture {
   openTutorial?: boolean;
   explainCard?: NinjaCard;
   openAuth?: boolean;
+  openSettings?: boolean;
   demoUser?: AuthUser | null;
   demoProfile?: PublicProfile | null;
   demoLeaderboard?: LeaderboardResponse | null;
+  demoAdminRooms?: AdminRoomInfo[] | null;
 }
 
 export function getDemoFixture(screen: string): DemoFixture | null {
@@ -216,7 +219,10 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           phase: 'LOBBY',
           roundNumber: 0,
           deadline: null,
-          players: players.slice(0, 5),
+          players: players.slice(0, 5).map((p, idx) => ({
+            ...p,
+            lobbyReady: idx < 4,
+          })),
         },
       };
 
@@ -619,6 +625,69 @@ export function getDemoFixture(screen: string): DemoFixture | null {
             },
           ],
         },
+        view: {
+          ...base,
+          phase: 'LOBBY',
+          roundNumber: 0,
+          deadline: null,
+          players: players.slice(0, 5),
+        },
+      };
+
+    case 'settings':
+      return {
+        playerId: 'p-1',
+        openSettings: true,
+        view: {
+          ...base,
+          phase: 'LOBBY',
+          roundNumber: 0,
+          deadline: null,
+          players: players.slice(0, 5),
+        },
+      };
+
+    case 'admin':
+      return {
+        playerId: 'p-1',
+        demoUser: {
+          id: 'usr_demo_admin',
+          displayName: 'Sensei Admin',
+          avatarStandee: 1,
+          isAdmin: true,
+        },
+        demoAdminRooms: [
+          {
+            roomCode: 'NINJ',
+            status: 'IN_PROGRESS',
+            phase: 'NIGHT_TRICKSTER',
+            roundNumber: 2,
+            playerCount: 5,
+            players: [
+              { name: 'Kenji', connected: true, isHost: true },
+              { name: 'Aiko', connected: true, isHost: false },
+              { name: 'Ren', connected: true, isHost: false },
+              { name: 'Sora', connected: false, isHost: false },
+              { name: 'Yuki', connected: true, isHost: false },
+            ],
+            createdAt: Date.now() - 12 * 60_000,
+            lastActivityAt: Date.now() - 18_000,
+          },
+          {
+            roomCode: 'KAGE',
+            status: 'LOBBY',
+            phase: 'LOBBY',
+            roundNumber: 0,
+            playerCount: 3,
+            players: [
+              { name: 'Taro', connected: true, isHost: true },
+              { name: 'Hana', connected: true, isHost: false },
+              { name: 'Mei', connected: true, isHost: false },
+            ],
+            createdAt: Date.now() - 4 * 60_000,
+            lastActivityAt: Date.now() - 45_000,
+          },
+        ],
         view: {
           ...base,
           phase: 'LOBBY',

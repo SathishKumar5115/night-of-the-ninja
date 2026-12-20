@@ -6,8 +6,23 @@ const executablePath =
 
 export default defineConfig({
   testDir: './e2e',
-  timeout: 30_000,
+  timeout: 45_000,
   fullyParallel: true,
+  projects: [
+    {
+      name: 'screenshots',
+      testMatch: /screenshots\.spec\.ts/,
+    },
+    {
+      name: 'stale-step',
+      testMatch: /stale-step\.spec\.ts/,
+    },
+    {
+      name: 'edge-cases',
+      testMatch: /edge-cases\.spec\.ts/,
+      dependencies: ['stale-step'],
+    },
+  ],
   use: {
     baseURL: 'http://127.0.0.1:5179',
     launchOptions: {

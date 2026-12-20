@@ -20,12 +20,17 @@ export interface UseGameRoomResult {
   /** True after the player taps a step action until a new view (or error) arrives from the server */
   actionPending: boolean;
   error: string | null;
+  errorCode: string | null;
   kickedReason: string | null;
   replacedReason: string | null;
+  roomClosedReason: string | null;
+  alreadyInRoomCode: string | null;
+  alreadyInRoomMessage: string | null;
   secondsLeft: number | null;
   sendAction: (action: GameAction) => boolean;
   claimSeatWithRejoinCode: (code: string) => void;
   reassignSeat: (targetPlayerId: string, targetConnectionId: string) => void;
+  reclaimHere: () => void;
   clearError: () => void;
 }
 
@@ -42,6 +47,7 @@ export function useGameRoom(
   roomCode: string | null,
   playerName: string,
   initialRejoinCode?: string | null,
+  spectateOnly = false,
 ): UseGameRoomResult {
   const [view, setView] = useState<PlayerGameView | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
@@ -50,9 +56,14 @@ export function useGameRoom(
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [submittingStepId, setSubmittingStepId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [kickedReason, setKickedReason] = useState<string | null>(null);
   const [replacedReason, setReplacedReason] = useState<string | null>(null);
+  const [roomClosedReason, setRoomClosedReason] = useState<string | null>(null);
+  const [alreadyInRoomCode, setAlreadyInRoomCode] = useState<string | null>(null);
+  const [alreadyInRoomMessage, setAlreadyInRoomMessage] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const socketRef = useRef<PartySocket | null>(null);
   const latestViewRef = useRef<PlayerGameView | null>(null);
@@ -79,17 +90,26 @@ export function useGameRoom(
       setWaitingGuests([]);
       setStatus('disconnected');
       setSubmitting(null);
+      setError(null);
+      setErrorCode(null);
       setKickedReason(null);
       setReplacedReason(null);
+      setRoomClosedReason(null);
+      setAlreadyInRoomCode(null);
+      setAlreadyInRoomMessage(null);
       return;
     }
 
     const sessionToken = getOrCreateSessionToken();
     setStatus('connecting');
     setError(null);
+    setErrorCode(null);
     setSubmitting(null);
     setKickedReason(null);
     setReplacedReason(null);
+    setRoomClosedReason(null);
+    setAlreadyInRoomCode(null);
+    setAlreadyInRoomMessage(null);
 
     const socket = new PartySocket({
       host: window.location.host,
@@ -107,6 +127,7 @@ export function useGameRoom(
         sessionToken,
         ...(nameRef.current.trim() ? { name: nameRef.current.trim() } : {}),
         ...(codeToUse ? { rejoinCode: codeToUse } : {}),
+        ...(spectateOnly ? { spectateOnly: true } : {}),
       };
       socket.send(JSON.stringify(hello));
     };
@@ -139,17 +160,15 @@ export function useGameRoom(
         if (msg.type === 'WELCOME') {
           setPlayerId(msg.playerId);
           setRejoinCode(msg.rejoinCode);
-          // Once claimed, future reconnects use the bound sessionToken automatically
           pendingRejoinCodeRef.current = null;
         } else if (msg.type === 'STATE') {
           const prevStepId = latestViewRef.current?.stepId ?? null;
           latestViewRef.current = msg.view;
           setView(msg.view);
-          // Always clear any stale error banner once fresh authoritative state arrives
           if (prevStepId !== msg.view.stepId) {
             setError(null);
+            setErrorCode(null);
           }
-          // Release button lock once server moved to a new step or confirmed our submission
           if (
             submittingStepIdRef.current !== null &&
             (msg.view.stepId !== submittingStepIdRef.current ||
@@ -161,11 +180,14 @@ export function useGameRoom(
           setWaitingGuests(msg.waitingGuests);
         } else if (msg.type === 'ERROR') {
           setSubmitting(null);
-          // Never show a red banner for benign stale-step races even if an older server sends one
           if (msg.code === 'STALE_STEP') {
             requestSyncOrReconnect();
           } else {
             setError(msg.message);
+            setErrorCode(msg.code);
+            if (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_EXPIRED') {
+              socket.close();
+            }
           }
         } else if (msg.type === 'KICKED') {
           setSubmitting(null);
@@ -174,6 +196,15 @@ export function useGameRoom(
         } else if (msg.type === 'REPLACED') {
           setSubmitting(null);
           setReplacedReason(msg.reason);
+          socket.close();
+        } else if (msg.type === 'ROOM_CLOSED') {
+          setSubmitting(null);
+          setRoomClosedReason(msg.reason);
+          socket.close();
+        } else if (msg.type === 'ALREADY_IN_ROOM') {
+          setSubmitting(null);
+          setAlreadyInRoomCode(msg.activeRoomCode);
+          setAlreadyInRoomMessage(msg.message);
           socket.close();
         }
       } catch {
@@ -200,7 +231,7 @@ export function useGameRoom(
       socket.close();
       socketRef.current = null;
     };
-  }, [roomCode, setSubmitting]);
+  }, [roomCode, spectateOnly, reconnectNonce, setSubmitting]);
 
   // Countdown ticker synced to view.deadline
   useEffect(() => {
@@ -227,11 +258,9 @@ export function useGameRoom(
       const actionStepId = 'stepId' in action ? action.stepId : undefined;
       if (actionStepId !== undefined) {
         const latestStepId = latestViewRef.current?.stepId;
-        // Never send an action captured from an older view
         if (latestStepId && actionStepId !== latestStepId) {
           return false;
         }
-        // Ignore duplicate rapid taps while a submission for this step is already in flight
         if (submittingStepIdRef.current === actionStepId) {
           return false;
         }
@@ -239,6 +268,7 @@ export function useGameRoom(
       }
 
       setError(null);
+      setErrorCode(null);
       const msg: ClientMessage = { type: 'ACTION', action };
       sock.send(JSON.stringify(msg));
       return true;
@@ -253,6 +283,7 @@ export function useGameRoom(
       return;
     }
     setError(null);
+    setErrorCode(null);
     const msg: ClientMessage = {
       type: 'HELLO',
       sessionToken: getOrCreateSessionToken(),
@@ -269,6 +300,7 @@ export function useGameRoom(
         return;
       }
       setError(null);
+      setErrorCode(null);
       const msg: ClientMessage = {
         type: 'REASSIGN_SEAT',
         targetPlayerId,
@@ -279,7 +311,15 @@ export function useGameRoom(
     [],
   );
 
-  const clearError = useCallback(() => setError(null), []);
+  const reclaimHere = useCallback(() => {
+    setReplacedReason(null);
+    setReconnectNonce((n) => n + 1);
+  }, []);
+
+  const clearError = useCallback(() => {
+    setError(null);
+    setErrorCode(null);
+  }, []);
 
   const actionPending =
     submittingStepId !== null && submittingStepId === view?.stepId;
@@ -292,12 +332,17 @@ export function useGameRoom(
     status,
     actionPending,
     error,
+    errorCode,
     kickedReason,
     replacedReason,
+    roomClosedReason,
+    alreadyInRoomCode,
+    alreadyInRoomMessage,
     secondsLeft,
     sendAction,
     claimSeatWithRejoinCode,
     reassignSeat,
+    reclaimHere,
     clearError,
   };
 }

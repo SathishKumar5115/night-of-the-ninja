@@ -279,6 +279,7 @@ export function projectStateForPlayer(
       profileId: p.profileId ?? null,
       connected: p.connected,
       alive: p.alive,
+      lobbyReady: (state.lobbyReadyIds ?? []).includes(p.id),
       tokenCount: p.tokens.length,
       revealedHouse:
         p.houseRevealed && p.houseCard ? { ...p.houseCard } : null,

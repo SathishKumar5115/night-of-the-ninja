@@ -184,6 +184,8 @@ export interface GameState {
   /** Remaining ms stored when host pauses */
   pausedRemainingMs: number | null;
   players: PlayerState[];
+  /** Player IDs who have toggled Ready in the lobby; Start requires all seated players to be ready */
+  lobbyReadyIds: string[];
   round: RoundState | null;
   /** Primary 35-token Honor bag */
   tokenBag: HonorToken[];
@@ -232,6 +234,7 @@ export function createInitialGameState(options: CreateGameOptions): GameState {
     paused: false,
     pausedRemainingMs: null,
     players: [],
+    lobbyReadyIds: [],
     round: null,
     tokenBag: bags.primaryBag,
     reserveTokenBag: bags.reserveBag,

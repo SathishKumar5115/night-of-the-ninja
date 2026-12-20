@@ -27,6 +27,11 @@ export function createStartedGame(
       { type: 'JOIN_PLAYER', playerId: `p${i + 1}`, name: `Player ${i + 1}` },
       t++,
     );
+    state = applyActionOrThrow(
+      state,
+      { type: 'TOGGLE_LOBBY_READY', playerId: `p${i + 1}` },
+      t++,
+    );
   }
   state = applyActionOrThrow(state, { type: 'START_GAME', playerId: 'p1' }, t++);
   return state;
@@ -64,6 +69,11 @@ export function createScriptedNightState(opts: {
     state = applyActionOrThrow(
       state,
       { type: 'JOIN_PLAYER', playerId: p.id, name: p.name ?? p.id },
+      t++,
+    );
+    state = applyActionOrThrow(
+      state,
+      { type: 'TOGGLE_LOBBY_READY', playerId: p.id },
       t++,
     );
   }

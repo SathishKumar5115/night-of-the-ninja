@@ -48,6 +48,21 @@
     color: var(--color-moon-cream);
     font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
   }
+
+  /* Per-player Larger Text preference */
+  html[data-large-text='true'] {
+    font-size: 115%;
+  }
+
+  /* Per-player Reduce Motion preference */
+  html[data-reduce-motion='true'] *,
+  html[data-reduce-motion='true'] *::before,
+  html[data-reduce-motion='true'] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .font-brush {
@@ -98,23 +113,15 @@
   mix-blend-mode: soft-light;
 }
 
-/* Deckled / torn top-and-bottom paper trim for hero panels, prompts, and guidebook */
+/* Elevated layered cut-paper hero panel (seamless rounded corners, no repeating top strip) */
 .paper-deckled {
   position: relative;
-}
-
-.paper-deckled::after {
-  content: '';
-  pointer-events: none;
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: -1px;
-  height: 5px;
-  opacity: 0.45;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='6' viewBox='0 0 120 6' preserveAspectRatio='none'%3E%3Cpath d='M0 6 L6 2 L14 4 L23 1 L34 4 L45 2 L58 5 L71 1 L84 4 L97 2 L109 4 L120 1 L120 6 Z' fill='%23ddc07d'/%3E%3C/svg%3E");
-  background-repeat: repeat-x;
-  background-size: 120px 5px;
+  box-shadow:
+    inset 0 1px 0 rgba(221, 192, 125, 0.28),
+    inset 0 -1px 0 rgba(12, 21, 36, 0.72),
+    0 1px 0 rgba(221, 192, 125, 0.14),
+    0 10px 24px -6px rgba(6, 11, 20, 0.72),
+    0 22px 42px -10px rgba(6, 11, 20, 0.65);
 }
 
 /* Elevated cut-paper slate sheet (seat cards, sub-cards, HUD bars) */

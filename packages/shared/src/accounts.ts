@@ -122,3 +122,39 @@ export interface LeaderboardResponse {
   minGamesForWinRate: number;
   entries: LeaderboardEntry[];
 }
+
+export type RoomRegistryStatus =
+  | 'LOBBY'
+  | 'IN_PROGRESS'
+  | 'GAME_OVER'
+  | 'CLOSED'
+  | 'EXPIRED';
+
+export interface AdminRoomPlayerInfo {
+  name: string;
+  connected: boolean;
+  isHost: boolean;
+}
+
+/** Public-only room summary for the Admin page (NEVER includes Houses, hands, tokens, or intel). */
+export interface AdminRoomInfo {
+  roomCode: string;
+  status: 'LOBBY' | 'IN_PROGRESS' | 'GAME_OVER';
+  phase: import('./types.js').GamePhase;
+  roundNumber: number;
+  playerCount: number;
+  players: AdminRoomPlayerInfo[];
+  createdAt: number;
+  lastActivityAt: number;
+}
+
+export interface RoomStatusResponse {
+  exists: boolean;
+  roomCode: string;
+  status: RoomRegistryStatus | 'NOT_FOUND';
+  phase?: import('./types.js').GamePhase;
+  playerCount?: number;
+  maxPlayers: number;
+  /** Populated when the requesting player/browser already has an active seat in another room */
+  activeRoomCode?: string | null;
+}

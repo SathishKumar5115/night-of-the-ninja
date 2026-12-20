@@ -6,12 +6,19 @@ import {
   MIN_PLAYERS,
 } from './data/deck.js';
 import {
+  createShuffledTokenBags,
+  DEFAULT_EXTRA_HONOR_TOKEN_DISTRIBUTION,
+  DEFAULT_HONOR_TOKEN_DISTRIBUTION,
+} from './data/tokens.js';
+import {
   appendLog,
   bumpStepId,
+  deduplicatePlayerName,
   formatHouseCard,
   getPlayer,
   isNightPhase,
   playerStepDeadline,
+  sanitizePlayerName,
 } from './helpers.js';
 import {
   handleDeclarePhaseCards,
@@ -182,6 +189,7 @@ function cloneGameState(prev: GameState): GameState {
       tokens: [...p.tokens],
       knowledge: p.knowledge.map((k) => ({ ...k })),
     })),
+    lobbyReadyIds: [...(prev.lobbyReadyIds ?? [])],
     round,
     tokenBag: [...prev.tokenBag],
     reserveTokenBag: [...prev.reserveTokenBag],
@@ -260,6 +268,44 @@ export function applyAction(
       return { ok: false, code: 'UNKNOWN_PLAYER', error: 'Player not found.' };
     }
     p.connected = action.connected;
+
+    // Automatic host handoff: if current host disconnects (even while paused!),
+    // hand host to the next connected player in seat order; or if a player connects
+    // while the current host is disconnected, promote them.
+    const currentHost = state.hostId ? getPlayer(state, state.hostId) : undefined;
+    if (!action.connected && state.hostId === p.id) {
+      const idx = state.players.findIndex((pl) => pl.id === p.id);
+      const count = state.players.length;
+      let nextHost: typeof p | undefined;
+      for (let offset = 1; offset < count; offset++) {
+        const candidate = state.players[(idx + offset) % count];
+        if (candidate && candidate.connected) {
+          nextHost = candidate;
+          break;
+        }
+      }
+      if (nextHost) {
+        state.hostId = nextHost.id;
+        appendLog(
+          state,
+          nowMs,
+          state.paused
+            ? `${p.name} disconnected. ${nextHost.name} is now host (game is still paused).`
+            : `${p.name} disconnected. ${nextHost.name} is now host.`,
+        );
+      }
+    } else if (action.connected && (!currentHost || !currentHost.connected)) {
+      state.hostId = p.id;
+      if (currentHost && currentHost.id !== p.id) {
+        appendLog(
+          state,
+          nowMs,
+          state.paused
+            ? `${p.name} reconnected and is now host (game is still paused).`
+            : `${p.name} reconnected and is now host.`,
+        );
+      }
+    }
     return { ok: true, state };
   }
 
@@ -278,10 +324,22 @@ export function applyAction(
       if (state.players.length >= MAX_PLAYERS) {
         return { ok: false, code: 'ROOM_FULL', error: `Room is full (max ${MAX_PLAYERS} players).` };
       }
+      const cleanedName = sanitizePlayerName(action.name);
+      if (!cleanedName) {
+        return {
+          ok: false,
+          code: 'INVALID_NAME',
+          error: 'Please enter a valid display name.',
+        };
+      }
+      const uniqueName = deduplicatePlayerName(
+        state.players.map((p) => p.name),
+        cleanedName,
+      );
       const seat = state.players.length;
       state.players.push({
         id: action.playerId,
-        name: action.name,
+        name: uniqueName,
         seat,
         avatarStandee: action.avatarStandee ?? null,
         profileId: action.profileId ?? null,
@@ -298,7 +356,7 @@ export function applyAction(
       if (!state.hostId) {
         state.hostId = action.playerId;
       }
-      appendLog(state, nowMs, `${action.name} joined the room.`);
+      appendLog(state, nowMs, `${uniqueName} joined the room.`);
       return { ok: true, state };
     }
 
@@ -315,11 +373,17 @@ export function applyAction(
         return { ok: false, code: 'UNKNOWN_PLAYER', error: 'Player not found.' };
       }
       const [removed] = state.players.splice(idx, 1);
+      state.lobbyReadyIds = state.lobbyReadyIds.filter((id) => id !== action.playerId);
       state.players.forEach((p, i) => {
         p.seat = i;
       });
       if (state.hostId === action.playerId) {
-        state.hostId = state.players[0]?.id ?? null;
+        const nextConnected =
+          state.players.find((p) => p.connected) ?? state.players[0] ?? null;
+        state.hostId = nextConnected?.id ?? null;
+        if (nextConnected) {
+          appendLog(state, nowMs, `${nextConnected.name} is now host.`);
+        }
       }
       if (removed) {
         appendLog(state, nowMs, `${removed.name} left the room.`);
@@ -346,6 +410,9 @@ export function applyAction(
         return { ok: false, code: 'UNKNOWN_PLAYER', error: 'Target player not found.' };
       }
       const [kicked] = state.players.splice(idx, 1);
+      state.lobbyReadyIds = state.lobbyReadyIds.filter(
+        (id) => id !== action.targetPlayerId,
+      );
       state.players.forEach((p, i) => {
         p.seat = i;
       });
@@ -363,6 +430,23 @@ export function applyAction(
         return { ok: false, code: 'NOT_HOST', error: 'Only the host can update settings.' };
       }
       state.settings = { ...state.settings, ...action.settings };
+      // Reset lobby ready ticks whenever rules/timers change so everyone sees the updated settings
+      state.lobbyReadyIds = [];
+      return { ok: true, state };
+    }
+
+    case 'TOGGLE_LOBBY_READY': {
+      if (state.phase !== 'LOBBY') {
+        return { ok: false, code: 'INVALID_PHASE', error: 'Ready toggle is only available in lobby.' };
+      }
+      if (!getPlayer(state, action.playerId)) {
+        return { ok: false, code: 'UNKNOWN_PLAYER', error: 'Player not found.' };
+      }
+      if (state.lobbyReadyIds.includes(action.playerId)) {
+        state.lobbyReadyIds = state.lobbyReadyIds.filter((id) => id !== action.playerId);
+      } else {
+        state.lobbyReadyIds.push(action.playerId);
+      }
       return { ok: true, state };
     }
 
@@ -380,6 +464,15 @@ export function applyAction(
           error: `Need between ${MIN_PLAYERS} and ${MAX_PLAYERS} players to start.`,
         };
       }
+      const unready = state.players.filter((p) => !state.lobbyReadyIds.includes(p.id));
+      if (unready.length > 0) {
+        return {
+          ok: false,
+          code: 'PLAYERS_NOT_READY',
+          error: `Waiting for everyone to mark Ready (${unready.map((p) => p.name).join(', ')}).`,
+        };
+      }
+      state.lobbyReadyIds = [];
       // Shuffle seat ring once at match start (keeping hostId independent of seat order)
       const shuffledSeats = shuffle(state.players, state.rngSeed);
       state.rngSeed = shuffledSeats.nextSeed;
@@ -393,6 +486,49 @@ export function applyAction(
         `Seats shuffled: ${state.players.map((p) => p.name).join(' → ')}.`,
       );
       startNewRound(state, nowMs);
+      return { ok: true, state };
+    }
+
+    case 'REMATCH': {
+      if (state.phase !== 'GAME_OVER') {
+        return { ok: false, code: 'INVALID_PHASE', error: 'Rematch is only available after game over.' };
+      }
+      if (state.hostId !== action.playerId) {
+        return { ok: false, code: 'NOT_HOST', error: 'Only the host can start a rematch.' };
+      }
+      const nextSeed = ((nowMs >>> 0) ^ (state.nextSeq * 2654435761)) >>> 0 || 1337;
+      const bags = createShuffledTokenBags(
+        nextSeed,
+        DEFAULT_HONOR_TOKEN_DISTRIBUTION,
+        DEFAULT_EXTRA_HONOR_TOKEN_DISTRIBUTION,
+      );
+      state.phase = 'LOBBY';
+      state.rngSeed = bags.nextSeed;
+      state.tokenBag = bags.primaryBag;
+      state.reserveTokenBag = bags.reserveBag;
+      state.round = null;
+      state.deadline = null;
+      state.paused = false;
+      state.pausedRemainingMs = null;
+      state.lastRoundSummary = null;
+      state.winnerIds = [];
+      state.finalStandings = null;
+      state.eliminations = {};
+      state.matchStats = {};
+      state.lobbyReadyIds = [];
+      state.log = [];
+      bumpStepId(state);
+      for (const p of state.players) {
+        p.alive = true;
+        p.houseCard = null;
+        p.seenHouseCard = null;
+        p.houseInspectionLocked = false;
+        p.houseRevealed = false;
+        p.hand = [];
+        p.tokens = [];
+        p.knowledge = [];
+      }
+      appendLog(state, nowMs, 'Rematch started! Same players and room settings preserved.');
       return { ok: true, state };
     }
 

@@ -246,6 +246,58 @@ export function recordCardPlay(
   stats.cardsPlayed[kind] = (stats.cardsPlayed[kind] ?? 0) + 1;
 }
 
+const MAX_DISPLAY_NAME_GRAPHEMES = 20;
+
+/**
+ * Strips invisible zero-width/control characters, collapses whitespace, preserves emojis,
+ * and clamps length safely by Unicode codepoints so multi-byte emoji are never split.
+ */
+export function sanitizePlayerName(raw: string): string {
+  const stripped = raw
+    // Strip control chars and zero-width/bidi invisibles (keep standard ZWJ U+200D and VS16 U+FE0F for emoji!)
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!stripped) return '';
+
+  // Use Intl.Segmenter if available so combined emoji clusters stay intact
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const parts: string[] = [];
+    for (const s of seg.segment(stripped)) {
+      parts.push(s.segment);
+      if (parts.length >= MAX_DISPLAY_NAME_GRAPHEMES) break;
+    }
+    return parts.join('').trim();
+  }
+
+  return Array.from(stripped).slice(0, MAX_DISPLAY_NAME_GRAPHEMES).join('').trim();
+}
+
+/**
+ * Ensures every seated player has a unique (case-insensitive) display name.
+ * Duplicates become "Name (2)", "Name (3)", etc.
+ */
+export function deduplicatePlayerName(
+  existingNames: readonly string[],
+  candidate: string,
+): string {
+  const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()));
+  if (!taken.has(candidate.toLowerCase())) {
+    return candidate;
+  }
+  let suffix = 2;
+  while (suffix < 100) {
+    const tagged = `${candidate} (${suffix})`;
+    if (!taken.has(tagged.toLowerCase())) {
+      return tagged;
+    }
+    suffix++;
+  }
+  return `${candidate} (${Date.now() % 1000})`;
+}
+
 export function getPhaseLabel(phase: NightPhase): string {
   switch (phase) {
     case 'NIGHT_SPY':

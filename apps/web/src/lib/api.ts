@@ -1,8 +1,10 @@
 import type {
+  AdminRoomInfo,
   AuthUser,
   LeaderboardResponse,
   LeaderboardSort,
   PublicProfile,
+  RoomStatusResponse,
 } from '@notn/shared';
 
 export class ApiError extends Error {
@@ -11,6 +13,7 @@ export class ApiError extends Error {
     public readonly code: string,
     message: string,
     public readonly retryAfterSeconds?: number,
+    public readonly activeRoomCode?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -39,12 +42,14 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       code?: string;
       error?: string;
       retryAfterSeconds?: number;
+      activeRoomCode?: string;
     };
     throw new ApiError(
       res.status,
       errObj.code ?? 'REQUEST_FAILED',
       errObj.error ?? `Request failed (${res.status})`,
       errObj.retryAfterSeconds,
+      errObj.activeRoomCode,
     );
   }
 
@@ -122,4 +127,46 @@ export async function adminResetPassword(
     method: 'POST',
     body: JSON.stringify({ username, newPassword }),
   });
+}
+
+export async function fetchActiveRoom(sessionToken: string): Promise<string | null> {
+  try {
+    const data = await requestJson<{ activeRoomCode: string | null }>(
+      '/api/rooms/active',
+      { headers: { 'X-Session-Token': sessionToken } },
+    );
+    return data.activeRoomCode;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRoomStatus(
+  roomCode: string,
+  sessionToken: string,
+): Promise<RoomStatusResponse> {
+  return requestJson<RoomStatusResponse>(
+    `/api/rooms/${encodeURIComponent(roomCode)}`,
+    { headers: { 'X-Session-Token': sessionToken } },
+  );
+}
+
+export async function createRoomOnServer(sessionToken: string): Promise<string> {
+  const data = await requestJson<{ roomCode: string }>('/api/rooms', {
+    method: 'POST',
+    headers: { 'X-Session-Token': sessionToken },
+  });
+  return data.roomCode;
+}
+
+export async function fetchAdminRooms(): Promise<AdminRoomInfo[]> {
+  const data = await requestJson<{ rooms: AdminRoomInfo[] }>('/api/admin/rooms');
+  return data.rooms;
+}
+
+export async function closeAdminRoom(roomCode: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/admin/rooms/${encodeURIComponent(roomCode)}/close`,
+    { method: 'POST' },
+  );
 }

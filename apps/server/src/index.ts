@@ -1,4 +1,4 @@
-import { routePartykitRequest } from 'partyserver';
+import { getServerByName, routePartykitRequest } from 'partyserver';
 import { handleApiRequest } from './api.js';
 import { GameRoom } from './game-room.js';
 
@@ -15,9 +15,32 @@ export interface Env {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const apiResponse = await handleApiRequest(request, env);
+    const apiResponse = await handleApiRequest(request, {
+      DB: env.DB,
+      ADMIN_USERNAME: env.ADMIN_USERNAME,
+      onInitRoom: async (roomCode: string) => {
+        const stub = await getServerByName(env.GAME_ROOM, roomCode);
+        await stub.fetch('https://internal/internal/init', { method: 'POST' });
+      },
+      onCloseRoom: async (roomCode: string, reason?: string) => {
+        const stub = await getServerByName(env.GAME_ROOM, roomCode);
+        await stub.fetch('https://internal/internal/admin-close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason }),
+        });
+      },
+    });
     if (apiResponse) {
       return apiResponse;
+    }
+
+    const url = new URL(request.url);
+    if (url.pathname.includes('/internal/')) {
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
 
     const partyResponse = await routePartykitRequest(request, env);

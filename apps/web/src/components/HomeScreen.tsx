@@ -1,6 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import type { AuthUser } from '@notn/shared';
+import {
+  ApiError,
+  createRoomOnServer,
+  fetchActiveRoom,
+  fetchRoomStatus,
+} from '../lib/api.js';
+import { getOrCreateSessionToken } from '../lib/session.js';
 import { buildResponsiveSrcSet, getStandeeArtBase } from '../lib/theme.js';
 import { ShurikenTokenIcon } from './PhaseIcon.js';
 import { TableBackground } from './TableBackground.js';
@@ -11,12 +18,26 @@ interface HomeScreenProps {
   currentUser: AuthUser | null;
   muted: boolean;
   onToggleMute: () => void;
-  onEnterRoom: (roomCode: string, name: string, rejoinCode?: string) => void;
+  onEnterRoom: (
+    roomCode: string,
+    name: string,
+    rejoinCode?: string,
+    spectateOnly?: boolean,
+  ) => void;
   onOpenGuidebook: () => void;
   onOpenTutorial: () => void;
   onOpenAuth: () => void;
   onOpenProfile: () => void;
   onOpenLeaderboard: () => void;
+  onOpenSettings: () => void;
+  onOpenAdmin: () => void;
+}
+
+function cleanDisplayName(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function HomeScreen({
@@ -31,43 +52,64 @@ export function HomeScreen({
   onOpenAuth,
   onOpenProfile,
   onOpenLeaderboard,
+  onOpenSettings,
+  onOpenAdmin,
 }: HomeScreenProps) {
   const [name, setName] = useState(initialName);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [showRejoin, setShowRejoin] = useState(false);
   const [rejoinCode, setRejoinCode] = useState('');
-  const [creating, setCreating] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [fullRoomCode, setFullRoomCode] = useState<string | null>(null);
 
-  const effectiveName = currentUser ? currentUser.displayName : name.trim();
+  const effectiveName = currentUser
+    ? currentUser.displayName
+    : cleanDisplayName(name);
+
+  // Check if this account or browser is already seated in an active game
+  useEffect(() => {
+    let cancelled = false;
+    const token = getOrCreateSessionToken();
+    fetchActiveRoom(token).then((code) => {
+      if (!cancelled) setActiveRoomCode(code);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
 
   const handleCreate = async () => {
     if (!effectiveName) {
-      setError('Enter your display name first.');
+      setError('Enter a valid display name first.');
       return;
     }
     setError(null);
-    setCreating(true);
+    setFullRoomCode(null);
+    setBusy(true);
     try {
-      const res = await fetch('/api/rooms', {
-        method: 'POST',
-        credentials: 'include',
-      });
-      if (!res.ok) throw new Error('Could not create room.');
-      const data = (await res.json()) as { roomCode: string };
-      onEnterRoom(data.roomCode, effectiveName);
-    } catch {
-      setError('Could not reach the game server. Please try again in a moment.');
+      const code = await createRoomOnServer(getOrCreateSessionToken());
+      onEnterRoom(code, effectiveName);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'ALREADY_IN_ROOM' && err.activeRoomCode) {
+        setActiveRoomCode(err.activeRoomCode);
+        setError(err.message);
+      } else if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError('Could not reach the game server. Please try again in a moment.');
+      }
     } finally {
-      setCreating(false);
+      setBusy(false);
     }
   };
 
-  const handleJoin = (e: React.FormEvent) => {
+  const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCode = roomCode.trim().toUpperCase().replace(/[^A-Z]/g, '');
     if (!effectiveName) {
-      setError('Enter your display name first.');
+      setError('Enter a valid display name first.');
       return;
     }
     if (cleanCode.length !== 4) {
@@ -75,7 +117,48 @@ export function HomeScreen({
       return;
     }
     setError(null);
-    onEnterRoom(cleanCode, effectiveName);
+    setFullRoomCode(null);
+    setBusy(true);
+    try {
+      const status = await fetchRoomStatus(cleanCode, getOrCreateSessionToken());
+      if (!status.exists || status.status === 'NOT_FOUND') {
+        setError(`Room ${cleanCode} does not exist. Check the 4-letter code and try again.`);
+        return;
+      }
+      if (status.status === 'EXPIRED') {
+        setError(`Room ${cleanCode} has expired due to inactivity.`);
+        return;
+      }
+      if (status.status === 'CLOSED') {
+        setError(`Room ${cleanCode} was closed.`);
+        return;
+      }
+      if (
+        status.activeRoomCode &&
+        status.activeRoomCode !== cleanCode &&
+        status.status === 'LOBBY'
+      ) {
+        setActiveRoomCode(status.activeRoomCode);
+        setError(
+          `You are already seated in room ${status.activeRoomCode}. Return there or leave its lobby first.`,
+        );
+        return;
+      }
+      if (
+        status.status === 'LOBBY' &&
+        (status.playerCount ?? 0) >= status.maxPlayers
+      ) {
+        setFullRoomCode(cleanCode);
+        setError(`Room ${cleanCode} is full (${status.maxPlayers}/${status.maxPlayers} players).`);
+        return;
+      }
+      onEnterRoom(cleanCode, effectiveName);
+    } catch {
+      // Fallback if /api/rooms/:code isn't reachable (e.g., stripped mock server)
+      onEnterRoom(cleanCode, effectiveName);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRejoin = (e: React.FormEvent) => {
@@ -117,6 +200,34 @@ export function HomeScreen({
           </p>
         </div>
 
+        {/* Active game return banner (enforces one active room per account/browser) */}
+        {activeRoomCode && (
+          <div
+            data-testid="active-room-banner"
+            className="paper-sheet relative flex items-center justify-between gap-2.5 rounded-xl border border-gold-seal/70 px-3 py-2.5"
+          >
+            <div className="min-w-0">
+              <p className="text-[0.65rem] font-bold uppercase tracking-widest text-gold-bright">
+                Active Game in Progress
+              </p>
+              <p className="text-xs text-moon-cream">
+                You are seated in room{' '}
+                <span className="font-mono font-bold text-gold-bright">
+                  {activeRoomCode}
+                </span>
+                .
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onEnterRoom(activeRoomCode, effectiveName || 'Player')}
+              className="btn-seal shrink-0 px-3 py-1.5 text-xs"
+            >
+              Return
+            </button>
+          </div>
+        )}
+
         {/* Account strip */}
         {currentUser ? (
           <div className="paper-panel-subtle relative flex items-center justify-between gap-2.5 rounded-xl border border-gold-seal/55 px-3 py-2.5">
@@ -134,20 +245,31 @@ export function HomeScreen({
               </div>
               <div className="min-w-0">
                 <p className="text-[0.62rem] font-semibold uppercase tracking-widest text-gold-bright">
-                  Signed In
+                  {currentUser.isAdmin ? 'Admin · Signed In' : 'Signed In'}
                 </p>
                 <p className="truncate text-sm font-bold text-moon-cream">
                   {currentUser.displayName}
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onOpenProfile}
-              className="btn-tab btn-tab-gold shrink-0 px-3 py-1.5 text-xs"
-            >
-              Profile
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {currentUser.isAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="btn-tab px-2.5 py-1.5 text-xs text-gold-bright"
+                >
+                  Admin
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="btn-tab btn-tab-gold px-3 py-1.5 text-xs"
+              >
+                Profile
+              </button>
+            </div>
           </div>
         ) : (
           <div className="paper-panel-subtle relative flex items-center justify-between gap-2 rounded-xl border border-night-rim/55 px-3 py-2">
@@ -182,18 +304,29 @@ export function HomeScreen({
           )}
 
           {error && (
-            <div className="rounded-lg border border-seal-crimson/70 bg-seal-crimson/25 px-3 py-2 text-xs text-moon-cream">
-              {error}
+            <div className="space-y-2 rounded-lg border border-seal-crimson/70 bg-seal-crimson/25 px-3 py-2 text-xs text-moon-cream">
+              <p>{error}</p>
+              {fullRoomCode && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onEnterRoom(fullRoomCode, effectiveName || 'Spectator', undefined, true)
+                  }
+                  className="btn-tab btn-tab-gold px-3 py-1 text-xs"
+                >
+                  Watch Room {fullRoomCode} as Spectator
+                </button>
+              )}
             </div>
           )}
 
           <button
             type="button"
-            disabled={creating}
+            disabled={busy}
             onClick={handleCreate}
             className="btn-seal w-full px-4 py-3 text-sm"
           >
-            {creating ? 'Creating Room…' : 'Create New Room'}
+            {busy ? 'Please wait…' : 'Create New Room'}
           </button>
         </div>
 
@@ -219,6 +352,7 @@ export function HomeScreen({
           />
           <button
             type="submit"
+            disabled={busy}
             className="btn-tab flex-1 px-4 py-2.5 text-sm"
           >
             Join Room
@@ -280,6 +414,13 @@ export function HomeScreen({
             className="btn-tab px-3 py-1.5 text-xs"
           >
             Quick Guide
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-tab px-3 py-1.5 text-xs"
+          >
+            Settings
           </button>
           <button
             type="button"

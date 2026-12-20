@@ -23,7 +23,7 @@ export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('JOIN_PLAYER'),
     playerId: z.string().min(1),
-    name: z.string().trim().min(1).max(32),
+    name: z.string().max(128),
     avatarStandee: z.number().int().min(1).max(11).nullable().optional(),
     profileId: z.string().min(1).max(64).nullable().optional(),
   }),
@@ -47,7 +47,16 @@ export const GameActionSchema = z.discriminatedUnion('type', [
     settings: RoomSettingsPatchSchema,
   }),
   z.object({
+    type: z.literal('TOGGLE_LOBBY_READY'),
+    playerId: z.string().min(1),
+  }),
+  z.object({
     type: z.literal('START_GAME'),
+    playerId: z.string().min(1),
+    ...optionalStepId,
+  }),
+  z.object({
+    type: z.literal('REMATCH'),
     playerId: z.string().min(1),
     ...optionalStepId,
   }),
@@ -163,9 +172,11 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('HELLO'),
     sessionToken: z.string().min(1).max(128),
-    name: z.string().trim().min(1).max(32).optional(),
+    name: z.string().trim().min(1).max(128).optional(),
     /** Optional 6-char private rejoin code to take over an existing seat on a new device */
     rejoinCode: z.string().trim().min(1).max(16).optional(),
+    /** When true, connect strictly as a read-only spectator even if in LOBBY */
+    spectateOnly: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('ACTION'),
@@ -226,6 +237,17 @@ export interface ServerReplacedMessage {
   reason: string;
 }
 
+export interface ServerRoomClosedMessage {
+  type: 'ROOM_CLOSED';
+  reason: string;
+}
+
+export interface ServerAlreadyInRoomMessage {
+  type: 'ALREADY_IN_ROOM';
+  activeRoomCode: string;
+  message: string;
+}
+
 export interface ServerPongMessage {
   type: 'PONG';
   serverTime: number;
@@ -238,4 +260,6 @@ export type ServerMessage =
   | ServerErrorMessage
   | ServerKickedMessage
   | ServerReplacedMessage
+  | ServerRoomClosedMessage
+  | ServerAlreadyInRoomMessage
   | ServerPongMessage;

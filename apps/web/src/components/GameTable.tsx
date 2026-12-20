@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type { GameAction, NinjaCard, PlayerGameView } from '@notn/shared';
+import { useTurnAlerts } from '../hooks/useTurnAlerts.js';
+import { useWakeLock } from '../hooks/useWakeLock.js';
 import { soundManager } from '../lib/audio.js';
 import { classifyToastEvent, type ToastNotice } from '../lib/log-format.js';
 import {
@@ -43,6 +45,7 @@ interface GameTableProps {
   onAction: (action: GameAction) => boolean | void;
   onOpenGuidebook: () => void;
   onOpenSeatMenu: () => void;
+  onOpenSettings: () => void;
   onReturnHome: () => void;
   initialExplainCard?: NinjaCard | null;
 }
@@ -98,6 +101,7 @@ export function GameTable({
   onAction,
   onOpenGuidebook,
   onOpenSeatMenu,
+  onOpenSettings,
   onReturnHome,
   initialExplainCard = null,
 }: GameTableProps) {
@@ -217,6 +221,10 @@ export function GameTable({
   const self = view.self;
   const prompt = view.prompt;
   const myTurn = isPlayerActionNeeded(view);
+
+  // Your-turn alerts (background tab title flash, chime, phone vibration) & Screen Wake Lock
+  useTurnAlerts(myTurn && view.phase !== 'GAME_OVER', view.stepId);
+  useWakeLock(view.phase !== 'GAME_OVER');
   const activeCat = phaseToCategory(view.phase);
   const phaseStyle = activeCat ? CATEGORY_STYLES[activeCat] : null;
   const totalSeconds = getStepDurationSeconds(view);
@@ -362,6 +370,14 @@ export function GameTable({
             className="btn-tab px-2.5 py-1 text-[0.7rem]"
           >
             Guide
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-tab px-2.5 py-1 text-[0.7rem]"
+          >
+            Settings
           </button>
 
           <button

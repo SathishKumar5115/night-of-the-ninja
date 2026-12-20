@@ -24,6 +24,7 @@ interface LobbyScreenProps {
   onOpenSeatMenu: () => void;
   onOpenLeaderboard: () => void;
   onOpenProfile: (profileId: string) => void;
+  onOpenSettings: () => void;
   onLeaveHome: () => void;
 }
 
@@ -86,11 +87,17 @@ export function LobbyScreen({
   onOpenSeatMenu,
   onOpenLeaderboard,
   onOpenProfile,
+  onOpenSettings,
   onLeaveHome,
 }: LobbyScreenProps) {
-  const [copied, setCopied] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const isHost = playerId !== null && view.hostId === playerId;
-  const canStart = view.players.length >= 4 && view.players.length <= 11;
+  const selfPlayer = playerId ? view.players.find((p) => p.id === playerId) : undefined;
+  const isSelfReady = Boolean(selfPlayer?.lobbyReady);
+  const readyCount = view.players.filter((p) => p.lobbyReady).length;
+  const allReady = view.players.length > 0 && readyCount === view.players.length;
+  const canStart =
+    view.players.length >= 4 && view.players.length <= 11 && allReady;
   const settings = view.settings;
   const activePreset = detectActivePreset(settings);
 
@@ -99,11 +106,29 @@ export function LobbyScreen({
       ? `${window.location.origin}/?room=${view.roomCode}`
       : `/?room=${view.roomCode}`;
 
-  const handleCopy = async () => {
+  const canWebShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleShareOrCopy = async () => {
+    if (canWebShare) {
+      try {
+        await navigator.share({
+          title: 'Night of the Ninja',
+          text: `Join my Night of the Ninja room (${view.roomCode})!`,
+          url: joinLink,
+        });
+        setShareFeedback('Shared!');
+        window.setTimeout(() => setShareFeedback(null), 2000);
+        return;
+      } catch (err) {
+        // User cancelled share sheet -> do not overwrite clipboard silently
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
     try {
       await navigator.clipboard.writeText(joinLink);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      setShareFeedback('Link Copied!');
+      window.setTimeout(() => setShareFeedback(null), 2000);
     } catch {
       // Clipboard may be blocked on plain HTTP LAN
     }
@@ -155,10 +180,10 @@ export function LobbyScreen({
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
-              onClick={handleCopy}
+              onClick={handleShareOrCopy}
               className="btn-tab btn-tab-gold px-3 py-2 text-xs"
             >
-              {copied ? 'Link Copied!' : 'Copy Link'}
+              {shareFeedback ?? (canWebShare ? 'Share Invite' : 'Copy Link')}
             </button>
             <button
               type="button"
@@ -180,6 +205,13 @@ export function LobbyScreen({
               className="btn-tab px-2.5 py-2 text-xs"
             >
               Rulebook
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-tab px-2.5 py-2 text-xs"
+            >
+              Settings
             </button>
             <button
               type="button"
@@ -266,6 +298,16 @@ export function LobbyScreen({
                         You
                       </span>
                     )}
+                    <span
+                      data-testid={`lobby-ready-${p.id}`}
+                      className={`rounded border px-1.5 py-0.5 text-[0.62rem] font-bold ${
+                        p.lobbyReady
+                          ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-200'
+                          : 'border-night-rim/55 bg-night-deep/60 text-moon-dim'
+                      }`}
+                    >
+                      {p.lobbyReady ? 'Ready' : 'Not Ready'}
+                    </span>
                   </div>
 
                   {isHost && p.id !== playerId && (
@@ -435,26 +477,51 @@ export function LobbyScreen({
             Leave Lobby
           </button>
 
-          {isHost ? (
-            <button
-              type="button"
-              disabled={!canStart}
-              onClick={() =>
-                onAction({
-                  type: 'START_GAME',
-                  playerId: playerId!,
-                  stepId: view.stepId,
-                })
-              }
-              className="btn-seal px-5 py-2.5 text-sm"
-            >
-              Start Game
-            </button>
-          ) : (
-            <span className="text-xs text-moon-muted">
-              Waiting for host to start…
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {selfPlayer && (
+              <button
+                type="button"
+                data-testid="lobby-ready-toggle"
+                onClick={() =>
+                  onAction({ type: 'TOGGLE_LOBBY_READY', playerId: selfPlayer.id })
+                }
+                className={
+                  isSelfReady
+                    ? 'btn-tab border-emerald-400/65 px-4 py-2 text-xs text-emerald-200'
+                    : 'btn-seal px-4 py-2 text-xs'
+                }
+              >
+                {isSelfReady ? 'Ready ✓ (Tap to Cancel)' : 'Mark Ready'}
+              </button>
+            )}
+
+            {isHost ? (
+              <button
+                type="button"
+                disabled={!canStart}
+                onClick={() =>
+                  onAction({
+                    type: 'START_GAME',
+                    playerId: playerId!,
+                    stepId: view.stepId,
+                  })
+                }
+                className="btn-seal px-5 py-2.5 text-sm"
+              >
+                {view.players.length < 4
+                  ? `Start Game (${view.players.length}/4)`
+                  : !allReady
+                    ? `Waiting on Ready (${readyCount}/${view.players.length})`
+                    : 'Start Game'}
+              </button>
+            ) : (
+              <span className="text-xs text-moon-muted">
+                {allReady && view.players.length >= 4
+                  ? 'Everyone ready · Waiting for host…'
+                  : `Ready: ${readyCount}/${view.players.length}`}
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </div>

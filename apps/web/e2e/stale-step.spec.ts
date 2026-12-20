@@ -312,8 +312,11 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
         pages.push(await joinRoomAsPlayer(contexts[i]!, roomCode, names[i]!));
       }
 
-      // Host starts game
-      await pages[0]!.getByRole('button', { name: /Start Game/i }).click();
+      // All 4 players toggle Ready, then host starts game
+      for (const p of pages) {
+        await p.getByTestId('lobby-ready-toggle').click();
+      }
+      await pages[0]!.getByRole('button', { name: /^Start Game$/i }).click();
       for (const p of pages) {
         await expect(p.getByText('Inspect Your House Card')).toBeVisible({
           timeout: 10_000,
@@ -371,8 +374,11 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
         pages.push(await joinRoomAsPlayer(contexts[i]!, roomCode, names[i]!));
       }
 
-      // Start match -> Round 1 HOUSE_VIEW
-      await pages[0]!.getByRole('button', { name: /Start Game/i }).click();
+      // All 4 players toggle Ready, then host starts match -> Round 1 HOUSE_VIEW
+      for (const p of pages) {
+        await p.getByTestId('lobby-ready-toggle').click();
+      }
+      await pages[0]!.getByRole('button', { name: /^Start Game$/i }).click();
       for (const p of pages) {
         await expect(p.getByText('Inspect Your House Card')).toBeVisible({
           timeout: 10_000,

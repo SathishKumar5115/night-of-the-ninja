@@ -163,6 +163,16 @@ class TestRoomHarness {
     await this.host.onMessage(sock, JSON.stringify({ type: 'ACTION', action }));
   }
 
+  async readyAll(clients: MockSocket[]): Promise<void> {
+    for (const c of clients) {
+      if (!c.playerId) continue;
+      const already = c.latestView?.players.find((p) => p.id === c.playerId)?.lobbyReady;
+      if (!already) {
+        await this.sendAction(c, { type: 'TOGGLE_LOBBY_READY', playerId: c.playerId });
+      }
+    }
+  }
+
   async triggerAlarm(): Promise<void> {
     if (this.storage.alarmAt !== null) {
       this.clock = Math.max(this.clock + 10, this.storage.alarmAt);
@@ -594,6 +604,7 @@ describe('RoomHost Server Integration', () => {
     expect(s1.latestView!.players).toHaveLength(4);
 
     // Host starts game -> Durable Object alarm is scheduled
+    await harness.readyAll([s1, s2, s3, s4]);
     await harness.sendAction(s1, {
       type: 'START_GAME',
       playerId: s1.playerId!,
@@ -654,6 +665,7 @@ describe('RoomHost Server Integration', () => {
       tokens.map((tok, i) => harness.connect(tok, names[i]!)),
     );
     const hostSock = clients[0]!;
+    await harness.readyAll(clients);
     await harness.sendAction(hostSock, {
       type: 'START_GAME',
       playerId: hostSock.playerId!,
@@ -746,6 +758,7 @@ describe('RoomHost Server Integration', () => {
     expect(spec.rejoinCode).toBeNull();
 
     // Start game and enter Draft so Bob has a secret House and draft pack
+    await harness.readyAll([s1, s2, s3, s4]);
     await harness.sendAction(s1, {
       type: 'START_GAME',
       playerId: s1.playerId!,
@@ -816,6 +829,7 @@ describe('RoomHost Server Integration', () => {
     const s3 = await harness.connect('tok-3', 'Cara');
     const s4 = await harness.connect('tok-4', 'Dan');
 
+    await harness.readyAll([s1, s2, s3, s4]);
     await harness.sendAction(s1, {
       type: 'START_GAME',
       playerId: s1.playerId!,
@@ -919,6 +933,7 @@ describe('RoomHost Server Integration', () => {
           }
         };
 
+        await harness.readyAll(clients);
         await harness.sendAction(clients[0]!, {
           type: 'START_GAME',
           playerId: clients[0]!.playerId!,
@@ -1009,10 +1024,14 @@ describe('RoomHost Server Integration', () => {
     // Simulate Durable Object storage restart — settings survive & reconnected host sees them
     harness.simulateRestart();
     const reconnectedHost = await harness.connect('tok-h', 'Host');
+    const rg1 = await harness.connect('tok-g1', 'Guest1');
+    const rg2 = await harness.connect('tok-g2', 'Guest2');
+    const rg3 = await harness.connect('tok-g3', 'Guest3');
     expect(reconnectedHost.latestView!.settings.winningHonorScore).toBe(12);
     expect(reconnectedHost.latestView!.settings.timersEnabled).toBe(false);
 
     // Start game -> HOUSE_VIEW has no alarm (timersEnabled=false) and shows waitingOnPlayerIds
+    await harness.readyAll([reconnectedHost, rg1, rg2, rg3]);
     await harness.sendAction(reconnectedHost, {
       type: 'START_GAME',
       playerId: reconnectedHost.playerId!,
@@ -1041,6 +1060,9 @@ describe('RoomHost Server Integration', () => {
     const s2 = await harness.connect('tok-2', 'Aiko');
     const s3 = await harness.connect('tok-3', 'Ren');
     const s4 = await harness.connect('tok-4', 'Sora');
+
+    // Ready everyone in lobby BEFORE simulating s2 throwing on send()
+    await harness.readyAll([s1, s2, s3, s4]);
 
     // Simulate s2's WebSocket being half-closed and throwing on send()
     const originalSend = s2.send.bind(s2);
