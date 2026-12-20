@@ -68,7 +68,11 @@ function randomSeed(): number {
 }
 
 function sendMsg(conn: RoomConnection, msg: ServerMessage): void {
-  conn.send(JSON.stringify(msg));
+  try {
+    conn.send(JSON.stringify(msg));
+  } catch {
+    // One dead/half-closed socket must never abort broadcasts to other players in the room
+  }
 }
 
 /**
@@ -324,6 +328,14 @@ export class RoomHost {
 
     if (msg.type === 'PING') {
       sendMsg(conn, { type: 'PONG', serverTime: nowMs });
+      return;
+    }
+
+    if (msg.type === 'SYNC') {
+      const meta = conn.getMeta();
+      if (meta && meta.sessionToken) {
+        this.sendViewTo(conn);
+      }
       return;
     }
 
@@ -681,6 +693,23 @@ export class RoomHost {
 
     const res = applyAction(this.state, action, nowMs);
     if (!res.ok) {
+      if (res.code === 'STALE_STEP') {
+        console.warn(
+          JSON.stringify({
+            event: 'STALE_STEP_IGNORED',
+            roomCode: this.roomCode,
+            playerId: meta.playerId,
+            actionType: action.type,
+            sentStepId: 'stepId' in action ? (action.stepId ?? null) : null,
+            currentStepId: this.state.stepId,
+            phase: this.state.phase,
+            roundNumber: this.state.round?.number ?? 0,
+          }),
+        );
+        // Quietly ignore stale action and immediately resync this player with the latest view (no ERROR banner)
+        this.sendViewTo(conn);
+        return;
+      }
       sendMsg(conn, { type: 'ERROR', code: res.code, message: res.error });
       return;
     }

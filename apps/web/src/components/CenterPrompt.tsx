@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import type {
   GameAction,
   NinjaCard,
@@ -22,9 +22,11 @@ interface CenterPromptProps {
   playerId: string | null;
   secondsLeft: number | null;
   isMyTurn: boolean;
+  connected?: boolean;
+  actionPending?: boolean;
   selectedTargets: string[];
   onToggleTarget: (targetId: string) => void;
-  onAction: (action: GameAction) => void;
+  onAction: (action: GameAction) => boolean | void;
   onExplainCard: (card: NinjaCard) => void;
   onReturnHome: () => void;
 }
@@ -52,6 +54,8 @@ export function CenterPrompt({
   playerId,
   secondsLeft,
   isMyTurn,
+  connected = true,
+  actionPending = false,
   selectedTargets,
   onToggleTarget,
   onAction,
@@ -65,6 +69,8 @@ export function CenterPrompt({
   const [smTheirIdx, setSmTheirIdx] = useState(0);
   const [thiefTokenIdx, setThiefTokenIdx] = useState(0);
   const [gdSelectedCardId, setGdSelectedCardId] = useState<string | null>(null);
+  const [submittedStepId, setSubmittedStepId] = useState<string | null>(null);
+  const submittedStepIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     setSelectedDeclareIds([]);
@@ -73,11 +79,22 @@ export function CenterPrompt({
     setSmTheirIdx(0);
     setThiefTokenIdx(0);
     setGdSelectedCardId(null);
+    submittedStepIdRef.current = null;
+    setSubmittedStepId(null);
   }, [view.stepId]);
+
+  // If the server rejected a non-stale action and cleared actionPending, unlock local guard too
+  useEffect(() => {
+    if (!actionPending && submittedStepIdRef.current !== null) {
+      submittedStepIdRef.current = null;
+      setSubmittedStepId(null);
+    }
+  }, [actionPending]);
 
   const prompt = view.prompt;
   const self = view.self;
   const stepId = view.stepId;
+  const isLocked = !connected || actionPending || submittedStepId === stepId;
   const activeCat = phaseToCategory(view.phase);
 
   const turnFrameClass = isMyTurn
@@ -88,8 +105,12 @@ export function CenterPrompt({
     action: GameAction,
     sfx?: 'card-play' | 'card-deal' | 'house-flip',
   ) => {
+    if (isLocked || submittedStepIdRef.current === stepId) return;
+    const sent = onAction(action);
+    if (sent === false) return;
+    submittedStepIdRef.current = stepId;
+    setSubmittedStepId(stepId);
     if (sfx) soundManager.play(sfx);
-    onAction(action);
   };
 
   const renderContent = () => {
@@ -274,7 +295,7 @@ export function CenterPrompt({
               />
               <button
                 type="button"
-                disabled={prompt.ready}
+                disabled={prompt.ready || isLocked}
                 onClick={() =>
                   dispatchAction(
                     {
@@ -287,7 +308,11 @@ export function CenterPrompt({
                 }
                 className="btn-seal relative px-6 py-2 text-sm"
               >
-                {prompt.ready ? 'Ready · Waiting for others…' : 'Ready for Draft'}
+                {prompt.ready
+                  ? 'Ready · Waiting for others…'
+                  : isLocked
+                    ? 'Confirming…'
+                    : 'Ready for Draft'}
               </button>
             </>
           ) : (
@@ -346,6 +371,7 @@ export function CenterPrompt({
                   key={card.id}
                   card={card}
                   size="md"
+                  disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
                       {
@@ -468,6 +494,7 @@ export function CenterPrompt({
                 {matchingCards.length > 0 && selectedDeclareIds.length > 0 && (
                   <button
                     type="button"
+                    disabled={isLocked}
                     onClick={() =>
                       dispatchAction(
                         {
@@ -486,6 +513,7 @@ export function CenterPrompt({
                 )}
                 <button
                   type="button"
+                  disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
                       {
@@ -602,6 +630,7 @@ export function CenterPrompt({
                   key={card.id}
                   card={card}
                   size="md"
+                  disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
                       {
@@ -621,6 +650,7 @@ export function CenterPrompt({
 
           <button
             type="button"
+            disabled={isLocked}
             onClick={() =>
               dispatchAction({
                 type: 'REACT_TO_KILL',
@@ -659,6 +689,7 @@ export function CenterPrompt({
               <button
                 key={tid}
                 type="button"
+                disabled={isLocked}
                 onClick={() =>
                   dispatchAction(
                     {
@@ -713,7 +744,7 @@ export function CenterPrompt({
           </div>
           <button
             type="button"
-            disabled={selectedTargets.length !== 2}
+            disabled={selectedTargets.length !== 2 || isLocked}
             onClick={() =>
               dispatchAction(
                 {
@@ -762,6 +793,7 @@ export function CenterPrompt({
           <div className="relative flex justify-center gap-2">
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'SHAPESHIFTER_DECIDE', playerId: playerId!, swap: true, stepId },
@@ -774,6 +806,7 @@ export function CenterPrompt({
             </button>
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'SHAPESHIFTER_DECIDE', playerId: playerId!, swap: false, stepId },
@@ -823,6 +856,7 @@ export function CenterPrompt({
               {canPlayNow && (
                 <button
                   type="button"
+                  disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
                       {
@@ -842,6 +876,7 @@ export function CenterPrompt({
               )}
               <button
                 type="button"
+                disabled={isLocked}
                 onClick={() =>
                   dispatchAction(
                     {
@@ -881,6 +916,7 @@ export function CenterPrompt({
           <div className="relative flex gap-2">
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'TROUBLEMAKER_DECIDE', playerId: playerId!, reveal: true, stepId },
@@ -893,6 +929,7 @@ export function CenterPrompt({
             </button>
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'TROUBLEMAKER_DECIDE', playerId: playerId!, reveal: false, stepId },
@@ -942,6 +979,7 @@ export function CenterPrompt({
             <div className="relative flex flex-wrap justify-center gap-2 pt-1">
               <button
                 type="button"
+                disabled={isLocked}
                 onClick={() =>
                   dispatchAction(
                     {
@@ -962,6 +1000,7 @@ export function CenterPrompt({
                 <button
                   key={idx}
                   type="button"
+                  disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
                       {
@@ -1047,6 +1086,7 @@ export function CenterPrompt({
           <div className="relative flex justify-center gap-2">
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   {
@@ -1066,6 +1106,7 @@ export function CenterPrompt({
             </button>
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction({
                   type: 'SPIRIT_MERCHANT_SWAP',
@@ -1101,6 +1142,7 @@ export function CenterPrompt({
                 <button
                   key={tid}
                   type="button"
+                  disabled={isLocked}
                   onClick={() => {
                     setThiefTokenIdx(idx);
                     dispatchAction(
@@ -1123,6 +1165,7 @@ export function CenterPrompt({
           </div>
           <button
             type="button"
+            disabled={isLocked}
             onClick={() =>
               dispatchAction({
                 type: 'THIEF_STEAL',
@@ -1157,6 +1200,7 @@ export function CenterPrompt({
           <div className="relative flex gap-2">
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'SHINOBI_DECIDE', playerId: playerId!, kill: true, stepId },
@@ -1169,6 +1213,7 @@ export function CenterPrompt({
             </button>
             <button
               type="button"
+              disabled={isLocked}
               onClick={() =>
                 dispatchAction(
                   { type: 'SHINOBI_DECIDE', playerId: playerId!, kill: false, stepId },
@@ -1188,16 +1233,13 @@ export function CenterPrompt({
   };
 
   return (
-    <AnimatePresence mode="wait">
-      <motion.div
-        key={`${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}`}
-        initial={{ opacity: 0, scale: 0.97 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.97 }}
-        transition={{ duration: 0.24, ease: 'easeOut' }}
-      >
-        {renderContent()}
-      </motion.div>
-    </AnimatePresence>
+    <motion.div
+      key={`${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}`}
+      initial={{ opacity: 0, scale: 0.97 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ duration: 0.24, ease: 'easeOut' }}
+    >
+      {renderContent()}
+    </motion.div>
   );
 }

@@ -35,10 +35,12 @@ interface GameTableProps {
   view: PlayerGameView;
   playerId: string | null;
   secondsLeft: number | null;
+  connected?: boolean;
+  actionPending?: boolean;
   error: string | null;
   muted: boolean;
   onToggleMute: () => void;
-  onAction: (action: GameAction) => void;
+  onAction: (action: GameAction) => boolean | void;
   onOpenGuidebook: () => void;
   onOpenSeatMenu: () => void;
   onReturnHome: () => void;
@@ -88,6 +90,8 @@ export function GameTable({
   view,
   playerId,
   secondsLeft,
+  connected = true,
+  actionPending = false,
   error,
   muted,
   onToggleMute,
@@ -241,7 +245,7 @@ export function GameTable({
   }
 
   const handleSeatClick = (targetId: string) => {
-    if (!playerId || !prompt) return;
+    if (!playerId || !prompt || actionPending || !connected) return;
     if (prompt.kind === 'PICK_TARGET' && prompt.validTargetIds.includes(targetId)) {
       soundManager.play('card-play');
       onAction({
@@ -371,6 +375,15 @@ export function GameTable({
         </div>
       </header>
 
+      {!connected && (
+        <div
+          role="status"
+          className="relative z-30 border-b border-gold-seal/55 bg-night-indigo/95 px-3 py-1 text-center text-xs font-medium text-gold-bright"
+        >
+          Reconnecting to room…
+        </div>
+      )}
+
       {error && (
         <div className="relative z-30 border-b border-seal-crimson/60 bg-seal-crimson/85 px-3 py-1.5 text-center text-xs font-medium text-moon-cream">
           {error}
@@ -399,6 +412,8 @@ export function GameTable({
               playerId={playerId}
               secondsLeft={secondsLeft}
               isMyTurn={myTurn}
+              connected={connected}
+              actionPending={actionPending}
               selectedTargets={selectedTargets}
               onToggleTarget={handleSeatClick}
               onAction={onAction}

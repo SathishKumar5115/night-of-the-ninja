@@ -335,6 +335,8 @@ export function App() {
           view={room.view}
           playerId={room.playerId}
           secondsLeft={room.secondsLeft}
+          connected={room.status === 'connected'}
+          actionPending={room.actionPending}
           error={room.error}
           muted={muted}
           onToggleMute={handleToggleMute}

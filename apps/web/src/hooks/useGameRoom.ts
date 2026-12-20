@@ -17,14 +17,25 @@ export interface UseGameRoomResult {
   rejoinCode: string | null;
   waitingGuests: WaitingGuestInfo[];
   status: ConnectionStatus;
+  /** True after the player taps a step action until a new view (or error) arrives from the server */
+  actionPending: boolean;
   error: string | null;
   kickedReason: string | null;
   replacedReason: string | null;
   secondsLeft: number | null;
-  sendAction: (action: GameAction) => void;
+  sendAction: (action: GameAction) => boolean;
   claimSeatWithRejoinCode: (code: string) => void;
   reassignSeat: (targetPlayerId: string, targetConnectionId: string) => void;
   clearError: () => void;
+}
+
+function isStepAlreadySubmittedInView(view: PlayerGameView): boolean {
+  const pr = view.prompt;
+  if (!pr) return false;
+  if (pr.kind === 'HOUSE_VIEW') return pr.ready;
+  if (pr.kind === 'DRAFT_PICK') return pr.alreadyPicked;
+  if (pr.kind === 'DECLARE_PHASE') return !pr.canAct || pr.alreadyDeclared;
+  return false;
 }
 
 export function useGameRoom(
@@ -37,12 +48,15 @@ export function useGameRoom(
   const [rejoinCode, setRejoinCode] = useState<string | null>(null);
   const [waitingGuests, setWaitingGuests] = useState<WaitingGuestInfo[]>([]);
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
+  const [submittingStepId, setSubmittingStepId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kickedReason, setKickedReason] = useState<string | null>(null);
   const [replacedReason, setReplacedReason] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
 
   const socketRef = useRef<PartySocket | null>(null);
+  const latestViewRef = useRef<PlayerGameView | null>(null);
+  const submittingStepIdRef = useRef<string | null>(null);
   const nameRef = useRef(playerName);
   nameRef.current = playerName;
   const pendingRejoinCodeRef = useRef<string | null>(initialRejoinCode ?? null);
@@ -51,13 +65,20 @@ export function useGameRoom(
     pendingRejoinCodeRef.current = initialRejoinCode ?? null;
   }, [initialRejoinCode]);
 
+  const setSubmitting = useCallback((stepId: string | null) => {
+    submittingStepIdRef.current = stepId;
+    setSubmittingStepId(stepId);
+  }, []);
+
   useEffect(() => {
     if (!roomCode) {
+      latestViewRef.current = null;
       setView(null);
       setPlayerId(null);
       setRejoinCode(null);
       setWaitingGuests([]);
       setStatus('disconnected');
+      setSubmitting(null);
       setKickedReason(null);
       setReplacedReason(null);
       return;
@@ -66,6 +87,7 @@ export function useGameRoom(
     const sessionToken = getOrCreateSessionToken();
     setStatus('connecting');
     setError(null);
+    setSubmitting(null);
     setKickedReason(null);
     setReplacedReason(null);
 
@@ -73,6 +95,8 @@ export function useGameRoom(
       host: window.location.host,
       party: 'game-room',
       room: roomCode.toUpperCase(),
+      // Never buffer actions tapped while disconnected/reconnecting and replay them onto a later step
+      maxEnqueuedMessages: 0,
     });
     socketRef.current = socket;
 
@@ -87,13 +111,26 @@ export function useGameRoom(
       socket.send(JSON.stringify(hello));
     };
 
+    const requestSyncOrReconnect = () => {
+      const sock = socketRef.current;
+      if (!sock) return;
+      if (sock.readyState === WebSocket.OPEN) {
+        const syncMsg: ClientMessage = { type: 'SYNC' };
+        sock.send(JSON.stringify(syncMsg));
+      } else if (sock.readyState === WebSocket.CLOSED) {
+        sock.reconnect();
+      }
+    };
+
     socket.addEventListener('open', () => {
       setStatus('connected');
+      setSubmitting(null);
       sendHello();
     });
 
     socket.addEventListener('close', () => {
       setStatus('disconnected');
+      setSubmitting(null);
     });
 
     socket.addEventListener('message', (ev) => {
@@ -105,15 +142,37 @@ export function useGameRoom(
           // Once claimed, future reconnects use the bound sessionToken automatically
           pendingRejoinCodeRef.current = null;
         } else if (msg.type === 'STATE') {
+          const prevStepId = latestViewRef.current?.stepId ?? null;
+          latestViewRef.current = msg.view;
           setView(msg.view);
+          // Always clear any stale error banner once fresh authoritative state arrives
+          if (prevStepId !== msg.view.stepId) {
+            setError(null);
+          }
+          // Release button lock once server moved to a new step or confirmed our submission
+          if (
+            submittingStepIdRef.current !== null &&
+            (msg.view.stepId !== submittingStepIdRef.current ||
+              isStepAlreadySubmittedInView(msg.view))
+          ) {
+            setSubmitting(null);
+          }
         } else if (msg.type === 'HOST_ROSTER') {
           setWaitingGuests(msg.waitingGuests);
         } else if (msg.type === 'ERROR') {
-          setError(msg.message);
+          setSubmitting(null);
+          // Never show a red banner for benign stale-step races even if an older server sends one
+          if (msg.code === 'STALE_STEP') {
+            requestSyncOrReconnect();
+          } else {
+            setError(msg.message);
+          }
         } else if (msg.type === 'KICKED') {
+          setSubmitting(null);
           setKickedReason(msg.reason);
           socket.close();
         } else if (msg.type === 'REPLACED') {
+          setSubmitting(null);
           setReplacedReason(msg.reason);
           socket.close();
         }
@@ -122,11 +181,26 @@ export function useGameRoom(
       }
     });
 
+    // When returning from a backgrounded phone/desktop tab or regaining connectivity,
+    // request a single state sync (or reconnect) so the UI immediately catches up without heartbeats.
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestSyncOrReconnect();
+      }
+    };
+    const handleOnline = () => {
+      requestSyncOrReconnect();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
       socket.close();
       socketRef.current = null;
     };
-  }, [roomCode]);
+  }, [roomCode, setSubmitting]);
 
   // Countdown ticker synced to view.deadline
   useEffect(() => {
@@ -143,16 +217,34 @@ export function useGameRoom(
     return () => window.clearInterval(id);
   }, [view?.deadline, view?.paused]);
 
-  const sendAction = useCallback((action: GameAction) => {
-    const sock = socketRef.current;
-    if (!sock || sock.readyState !== WebSocket.OPEN) {
-      setError('Not connected to room server.');
-      return;
-    }
-    setError(null);
-    const msg: ClientMessage = { type: 'ACTION', action };
-    sock.send(JSON.stringify(msg));
-  }, []);
+  const sendAction = useCallback(
+    (action: GameAction): boolean => {
+      const sock = socketRef.current;
+      if (!sock || sock.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+
+      const actionStepId = 'stepId' in action ? action.stepId : undefined;
+      if (actionStepId !== undefined) {
+        const latestStepId = latestViewRef.current?.stepId;
+        // Never send an action captured from an older view
+        if (latestStepId && actionStepId !== latestStepId) {
+          return false;
+        }
+        // Ignore duplicate rapid taps while a submission for this step is already in flight
+        if (submittingStepIdRef.current === actionStepId) {
+          return false;
+        }
+        setSubmitting(actionStepId);
+      }
+
+      setError(null);
+      const msg: ClientMessage = { type: 'ACTION', action };
+      sock.send(JSON.stringify(msg));
+      return true;
+    },
+    [setSubmitting],
+  );
 
   const claimSeatWithRejoinCode = useCallback((code: string) => {
     const sock = socketRef.current;
@@ -189,12 +281,16 @@ export function useGameRoom(
 
   const clearError = useCallback(() => setError(null), []);
 
+  const actionPending =
+    submittingStepId !== null && submittingStepId === view?.stepId;
+
   return {
     view,
     playerId,
     rejoinCode,
     waitingGuests,
     status,
+    actionPending,
     error,
     kickedReason,
     replacedReason,

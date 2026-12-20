@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   nextInt,
   type GameState,
@@ -602,16 +602,33 @@ describe('RoomHost Server Integration', () => {
     expect(s1.latestView!.phase).toBe('HOUSE_VIEW');
     expect(harness.storage.alarmAt).not.toBeNull();
 
-    // Stale stepId rejected
+    // Stale stepId is quietly ignored (no ERROR banner), logged server-side, and immediately resyncs STATE
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const msgCountBeforeStale = s2.parsedMessages.length;
+    const currentStepId = s2.latestView!.stepId;
     await harness.sendAction(s2, {
       type: 'READY_HOUSE_VIEW',
       playerId: s2.playerId!,
       stepId: 'step-stale-999',
     });
-    expect(s2.parsedMessages.at(-1)).toMatchObject({
-      type: 'ERROR',
-      code: 'STALE_STEP',
+    const newMsgs = s2.parsedMessages.slice(msgCountBeforeStale);
+    expect(newMsgs.some((m) => m.type === 'ERROR')).toBe(false);
+    expect(newMsgs.at(-1)).toMatchObject({
+      type: 'STATE',
+      view: { stepId: currentStepId, phase: 'HOUSE_VIEW' },
     });
+    // Action was ignored (s2 is still NOT marked ready)
+    expect(s2.latestView!.prompt).toMatchObject({ kind: 'HOUSE_VIEW', ready: false });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(warnSpy.mock.calls[0]?.[0])) as Record<string, unknown>;
+    expect(logged).toMatchObject({
+      event: 'STALE_STEP_IGNORED',
+      playerId: s2.playerId,
+      actionType: 'READY_HOUSE_VIEW',
+      sentStepId: 'step-stale-999',
+      currentStepId,
+    });
+    warnSpy.mockRestore();
 
     // Host pauses -> Durable Object alarm is deleted
     await harness.sendAction(s1, { type: 'TOGGLE_PAUSE', playerId: s1.playerId! });
@@ -1016,5 +1033,38 @@ describe('RoomHost Server Integration', () => {
       reconnectedHost.parsedMessages.filter((m) => m.type === 'ERROR').at(-1)?.code,
     ).toBe('INVALID_PHASE');
     expect(reconnectedHost.latestView!.settings.winningHonorScore).toBe(12);
+  });
+
+  it('fault-tolerant broadcasts: one throwing socket never starves other players, and SYNC resyncs on demand', async () => {
+    const harness = new TestRoomHarness('SYNC', 909);
+    const s1 = await harness.connect('tok-1', 'Kenji');
+    const s2 = await harness.connect('tok-2', 'Aiko');
+    const s3 = await harness.connect('tok-3', 'Ren');
+    const s4 = await harness.connect('tok-4', 'Sora');
+
+    // Simulate s2's WebSocket being half-closed and throwing on send()
+    const originalSend = s2.send.bind(s2);
+    s2.send = () => {
+      throw new Error('WebSocket is closed');
+    };
+
+    await harness.sendAction(s1, {
+      type: 'START_GAME',
+      playerId: s1.playerId!,
+      stepId: s1.latestView!.stepId,
+    });
+
+    // Even though s2 threw during broadcastViews(), s3 and s4 STILL received the HOUSE_VIEW update!
+    expect(s1.latestView!.phase).toBe('HOUSE_VIEW');
+    expect(s3.latestView!.phase).toBe('HOUSE_VIEW');
+    expect(s4.latestView!.phase).toBe('HOUSE_VIEW');
+    expect(s3.latestView!.stepId).toBe(s1.latestView!.stepId);
+    expect(s4.latestView!.stepId).toBe(s1.latestView!.stepId);
+
+    // Once s2 recovers and sends SYNC (e.g. tab returning from background), it immediately catches up
+    s2.send = originalSend;
+    await harness.host.onMessage(s2, JSON.stringify({ type: 'SYNC' }));
+    expect(s2.latestView!.phase).toBe('HOUSE_VIEW');
+    expect(s2.latestView!.stepId).toBe(s1.latestView!.stepId);
   });
 });

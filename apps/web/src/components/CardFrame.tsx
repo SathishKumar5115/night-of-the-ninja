@@ -69,9 +69,9 @@ export function NinjaCardFrame({
       {/* Clickable HTML overlay; bottom opaque strip covers the full bottom 32% (and corner mark) */}
       <button
         type="button"
-        disabled={disabled && !onClick}
+        disabled={disabled}
         onClick={onClick}
-        className="relative flex h-full w-full flex-col justify-between text-left"
+        className="relative flex h-full w-full flex-col justify-between text-left disabled:cursor-not-allowed"
       >
         {/* Top phase icon + label + initiative number */}
         <div className="flex w-full items-start justify-between gap-1 bg-gradient-to-b from-night-deep/80 via-night-deep/35 to-transparent p-1.5 pb-3">

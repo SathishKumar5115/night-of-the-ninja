@@ -177,6 +177,9 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
     targetConnectionId: z.string().min(1),
   }),
   z.object({
+    type: z.literal('SYNC'),
+  }),
+  z.object({
     type: z.literal('PING'),
   }),
 ]);
