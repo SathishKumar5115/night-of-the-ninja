@@ -125,7 +125,7 @@ async function apiJson<T>(
   if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
   if (opts.cookie) headers.set('Cookie', opts.cookie);
   if (opts.sessionToken) headers.set('X-Session-Token', opts.sessionToken);
-  const req = new Request(`https://play.nightoftheninja.workers.dev${path}`, {
+  const req = new Request(`https://nightoftheninja.tabletop-game.workers.dev${path}`, {
     method: opts.method ?? 'GET',
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,

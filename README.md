@@ -2,7 +2,7 @@
 
 Online multiplayer adaptation of **Night of the Ninja** (4–11 players) built for friends on phones and laptops, running on Cloudflare's free plan with a single Worker, SQLite-backed Durable Objects (with WebSocket hibernation), and Cloudflare D1.
 
-**Live site:** https://play.nightoftheninja.workers.dev
+**Live site:** https://nightoftheninja.tabletop-game.workers.dev
 
 ## Features
 
@@ -68,7 +68,7 @@ npm run test:e2e
 
 ## Deploying to Cloudflare (Free Plan)
 
-The Worker in `apps/server/wrangler.jsonc` serves the compiled web app (`apps/web/dist`) via Cloudflare Workers Static Assets alongside `/api/*` and `/parties/*` on a single `workers.dev` URL (`https://play.nightoftheninja.workers.dev`).
+The Worker in `apps/server/wrangler.jsonc` serves the compiled web app (`apps/web/dist`) via Cloudflare Workers Static Assets alongside `/api/*` and `/parties/*` on a single `workers.dev` URL (`https://nightoftheninja.tabletop-game.workers.dev`).
 
 1. **Log in to Cloudflare:**
    ```bash
@@ -95,3 +95,21 @@ The Worker in `apps/server/wrangler.jsonc` serves the compiled web app (`apps/we
    npm run deploy
    ```
    Whenever you add new migrations under `apps/server/migrations/`, run `npm --workspace @notn/server run db:migrate:remote` before `npm run deploy`.
+
+### Renaming the Worker (`play` → `nightoftheninja`)
+
+Deploy only when no game is running: renaming the Worker creates a fresh Durable Object namespace, so any live rooms in the old `play` Worker are lost, while all accounts and stats in D1 (`night-of-the-ninja-db`) are kept.
+
+1. Back up the D1 database first (read-only):
+   ```bash
+   cd apps/server
+   npx wrangler d1 export night-of-the-ninja-db --remote --output notn-backup.sql
+   ```
+2. Build and deploy under the new Worker name (`nightoftheninja`) without running migrations:
+   ```bash
+   npm run build
+   cd apps/server && npx wrangler deploy
+   ```
+3. Re-apply the `ADMIN_USERNAME` secret on the new Worker if needed (`npx wrangler secret put ADMIN_USERNAME`).
+4. Verify `https://nightoftheninja.tabletop-game.workers.dev` loads and existing accounts can sign in.
+5. Delete the old `play` Worker in the Cloudflare dashboard after verifying.
