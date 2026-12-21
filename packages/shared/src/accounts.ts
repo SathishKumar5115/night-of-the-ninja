@@ -146,6 +146,8 @@ export interface AdminRoomInfo {
   players: AdminRoomPlayerInfo[];
   createdAt: number;
   lastActivityAt: number;
+  /** True for admin-only bot test tables (tagged in Admin room list; no D1 migration required) */
+  isTestTable?: boolean;
 }
 
 export interface RoomStatusResponse {

@@ -11,6 +11,7 @@ export const RoomSettingsPatchSchema = z.object({
   revealBeatMs: z.number().int().min(1_000).max(60_000).optional(),
   scoringBeatMs: z.number().int().min(1_000).max(60_000).optional(),
   winningHonorScore: z.number().int().min(4).max(30).optional(),
+  keepLobbyOrder: z.boolean().optional(),
 });
 
 const optionalStepId = {
@@ -193,9 +194,49 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('PING'),
   }),
+  // Admin-only test table controls (refused in normal rooms and from non-owners)
+  z.object({
+    type: z.literal('TEST_ADD_BOT'),
+  }),
+  z.object({
+    type: z.literal('TEST_REMOVE_BOT'),
+    playerId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('TEST_SET_SEAT'),
+    playerId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('TEST_SET_BOT_MODE'),
+    playerId: z.string().min(1),
+    mode: z.enum(['AUTO', 'MANUAL']),
+  }),
+  z.object({
+    type: z.literal('TEST_STEP_BOTS'),
+  }),
+  z.object({
+    type: z.literal('TEST_RUN_TO_NEXT_ROUND'),
+  }),
 ]);
 
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
+
+export interface TestTableSeatInfo {
+  playerId: string;
+  name: string;
+  seat: number;
+  isBot: boolean;
+  botMode: 'AUTO' | 'MANUAL';
+  waitingForAction: boolean;
+}
+
+export interface TestTableMeta {
+  enabled: true;
+  actingAsPlayerId: string | null;
+  ownerPlayerId: string | null;
+  keepLobbyOrder: boolean;
+  seats: TestTableSeatInfo[];
+}
 
 export interface WaitingGuestInfo {
   connectionId: string;
@@ -253,6 +294,11 @@ export interface ServerPongMessage {
   serverTime: number;
 }
 
+export interface ServerTestMetaMessage {
+  type: 'TEST_META';
+  meta: TestTableMeta;
+}
+
 export type ServerMessage =
   | ServerWelcomeMessage
   | ServerStateMessage
@@ -262,4 +308,5 @@ export type ServerMessage =
   | ServerReplacedMessage
   | ServerRoomClosedMessage
   | ServerAlreadyInRoomMessage
-  | ServerPongMessage;
+  | ServerPongMessage
+  | ServerTestMetaMessage;

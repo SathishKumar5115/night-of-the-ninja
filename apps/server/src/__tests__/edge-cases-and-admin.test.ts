@@ -654,4 +654,139 @@ describe('Part 1 Edge Cases & Part 2 Admin Room Registry', () => {
     );
     expect(activeAfter.data.activeRoomCode).toBeNull();
   });
+
+  it('handles unreachable Durable Objects gracefully on create (no D1 orphan, 503 DAILY_LIMIT / ROOMS_UNAVAILABLE), admin close (roomReached: false), and D1-only stale cleanup', async () => {
+    const db = createTestD1();
+    let clock = 10_000_000;
+    const nowFn = () => clock;
+
+    const baseEnv: ApiEnv = {
+      DB: db,
+      ADMIN_USERNAME: 'sensei_root',
+    };
+
+    const admin = await apiJson<{ user: AuthUser }>(baseEnv, '/api/auth/signup', {
+      method: 'POST',
+      body: { username: 'sensei_root', password: 'admin-password-123', displayName: 'Sensei' },
+    });
+
+    // 1. onInitRoom throws Cloudflare free-tier daily cap error -> 503 DAILY_LIMIT, ZERO row left in D1
+    const capEnv: ApiEnv = {
+      ...baseEnv,
+      onInitRoom: async () => {
+        throw new Error('Exceeded allowed volume of requests in Durable Objects free tier.');
+      },
+    };
+    const capRes = await apiJson<{ code: string; error: string }>(capEnv, '/api/rooms', {
+      method: 'POST',
+      cookie: admin.cookie,
+      sessionToken: 'tok-cap-1',
+    });
+    expect(capRes.status).toBe(503);
+    expect(capRes.data.code).toBe('DAILY_LIMIT');
+
+    // No orphan row in admin list and no ALREADY_IN_ROOM lock
+    const afterCapList = await apiJson<{ rooms: AdminRoomInfo[] }>(baseEnv, '/api/admin/rooms', {
+      cookie: admin.cookie,
+    });
+    expect(afterCapList.data.rooms).toHaveLength(0);
+    const afterCapActive = await apiJson<{ activeRoomCode: string | null }>(
+      baseEnv,
+      '/api/rooms/active',
+      { cookie: admin.cookie, sessionToken: 'tok-cap-1' },
+    );
+    expect(afterCapActive.data.activeRoomCode).toBeNull();
+
+    // 2. onInitRoom throws generic error -> 503 ROOMS_UNAVAILABLE, ZERO row left in D1
+    const errEnv: ApiEnv = {
+      ...baseEnv,
+      onInitRoom: async () => {
+        throw new Error('Transient DO outage');
+      },
+    };
+    const errRes = await apiJson<{ code: string; error: string }>(errEnv, '/api/rooms', {
+      method: 'POST',
+      sessionToken: 'tok-cap-2',
+    });
+    expect(errRes.status).toBe(503);
+    expect(errRes.data.code).toBe('ROOMS_UNAVAILABLE');
+
+    // 3. Admin close when onCloseRoom throws -> D1 row STILL closed, returns { ok: true, roomReached: false }
+    const created = await apiJson<{ roomCode: string }>(
+      { ...baseEnv, onInitRoom: async () => {} },
+      '/api/rooms',
+      { method: 'POST' },
+    );
+    expect(created.status).toBe(201);
+    const stuckCode = created.data.roomCode;
+
+    const failCloseEnv: ApiEnv = {
+      ...baseEnv,
+      onCloseRoom: async () => {
+        throw new Error('Exceeded allowed volume of requests in Durable Objects free tier.');
+      },
+    };
+    const closeRes = await apiJson<{ ok: boolean; roomCode: string; roomReached: boolean }>(
+      failCloseEnv,
+      `/api/admin/rooms/${stuckCode}/close`,
+      { method: 'POST', cookie: admin.cookie },
+    );
+    expect(closeRes.status).toBe(200);
+    expect(closeRes.data).toEqual({
+      ok: true,
+      roomCode: stuckCode,
+      roomReached: false,
+    });
+
+    const listAfterFailClose = await apiJson<{ rooms: AdminRoomInfo[] }>(
+      baseEnv,
+      '/api/admin/rooms',
+      { cookie: admin.cookie },
+    );
+    expect(listAfterFailClose.data.rooms).toHaveLength(0);
+
+    // 4. Admin "Remove stale rooms" closes empty rooms inactive > 1 hour (D1 only, never calls DO)
+    const registry = new RoomRegistryService({ db, now: nowFn });
+    await registry.createRoom('STAL'); // empty, created at t=10_000_000
+    await registry.syncRoomSnapshot({
+      roomCode: 'OCCU',
+      status: 'LOBBY',
+      phase: 'LOBBY',
+      roundNumber: 0,
+      players: [{ name: 'Kenji', connected: false, isHost: true }],
+      lastActivityAt: clock,
+      members: [],
+    });
+
+    // Advance 65 minutes and create one fresh empty room
+    clock += 65 * 60_000;
+    await registry.createRoom('FRSH');
+
+    let doCalled = false;
+    const cleanupRes = await handleApiRequest(
+      new Request('http://local/api/admin/rooms/cleanup-stale', {
+        method: 'POST',
+        headers: { Cookie: admin.cookie! },
+      }),
+      {
+        ...baseEnv,
+        onCloseRoom: async () => {
+          doCalled = true;
+        },
+      },
+      nowFn,
+    );
+    expect(cleanupRes!.status).toBe(200);
+    const cleanupJson = (await cleanupRes!.json()) as {
+      ok: boolean;
+      closedCount: number;
+      roomCodes: string[];
+    };
+    expect(doCalled).toBe(false);
+    expect(cleanupJson.closedCount).toBe(1);
+    expect(cleanupJson.roomCodes).toEqual(['STAL']);
+
+    const remaining = await registry.listOpenRooms();
+    expect(remaining.map((r) => r.roomCode).sort()).toEqual(['FRSH', 'OCCU']);
+  });
 });

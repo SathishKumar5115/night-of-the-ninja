@@ -7,6 +7,10 @@ import {
   fetchActiveRoom,
   fetchRoomStatus,
 } from '../lib/api.js';
+import {
+  formatDailyLimitMessage,
+  ROOMS_UNAVAILABLE_MESSAGE,
+} from '../lib/limit-message.js';
 import { getOrCreateSessionToken } from '../lib/session.js';
 import { buildResponsiveSrcSet, getStandeeArtBase } from '../lib/theme.js';
 import { ShurikenTokenIcon } from './PhaseIcon.js';
@@ -16,6 +20,7 @@ interface HomeScreenProps {
   initialName: string;
   initialRoomCode?: string;
   currentUser: AuthUser | null;
+  canCreateTestTable?: boolean;
   muted: boolean;
   onToggleMute: () => void;
   onEnterRoom: (
@@ -44,6 +49,7 @@ export function HomeScreen({
   initialName,
   initialRoomCode = '',
   currentUser,
+  canCreateTestTable = false,
   muted,
   onToggleMute,
   onEnterRoom,
@@ -80,7 +86,7 @@ export function HomeScreen({
     };
   }, [currentUser?.id]);
 
-  const handleCreate = async () => {
+  const handleCreate = async (testTable = false) => {
     if (!effectiveName) {
       setError('Enter a valid display name first.');
       return;
@@ -89,16 +95,26 @@ export function HomeScreen({
     setFullRoomCode(null);
     setBusy(true);
     try {
-      const code = await createRoomOnServer(getOrCreateSessionToken());
+      const code = await createRoomOnServer(
+        getOrCreateSessionToken(),
+        testTable ? { testTable: true } : undefined,
+      );
       onEnterRoom(code, effectiveName);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'ALREADY_IN_ROOM' && err.activeRoomCode) {
         setActiveRoomCode(err.activeRoomCode);
         setError(err.message);
+      } else if (err instanceof ApiError && err.code === 'DAILY_LIMIT') {
+        setError(formatDailyLimitMessage());
+      } else if (
+        err instanceof ApiError &&
+        (err.code === 'ROOMS_UNAVAILABLE' || err.status >= 500)
+      ) {
+        setError(ROOMS_UNAVAILABLE_MESSAGE);
       } else if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Could not reach the game server. Please try again in a moment.');
+        setError(ROOMS_UNAVAILABLE_MESSAGE);
       }
     } finally {
       setBusy(false);
@@ -320,14 +336,28 @@ export function HomeScreen({
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleCreate}
-            className="btn-seal w-full px-4 py-3 text-sm"
-          >
-            {busy ? 'Please wait…' : 'Create New Room'}
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleCreate(false)}
+              className="btn-seal w-full px-4 py-3 text-sm"
+            >
+              {busy ? 'Please wait…' : 'Create New Room'}
+            </button>
+
+            {(currentUser?.isAdmin || canCreateTestTable) && (
+              <button
+                type="button"
+                data-testid="create-test-table-btn"
+                disabled={busy}
+                onClick={() => void handleCreate(true)}
+                className="btn-tab btn-tab-gold w-full px-4 py-2.5 text-xs"
+              >
+                {busy ? 'Please wait…' : 'Test table'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="relative flex items-center py-0.5">

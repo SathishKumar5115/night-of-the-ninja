@@ -184,7 +184,7 @@ for (const vp of VIEWPORTS) {
           await expect(page.getByTestId('your-turn-badge')).toBeVisible();
         }
 
-        if (screen.id === 'night-react' || screen.id === 'house-reveal') {
+        if (screen.id === 'house-reveal' || (screen.id === 'night-react' && !vp.isMobile)) {
           const seatContainer = vp.isMobile
             ? page.getByTestId('phone-seat-grid')
             : page.getByTestId('desktop-seat-ring');
@@ -254,16 +254,19 @@ for (const vp of VIEWPORTS) {
         // Interactive check on night-declare: open seat notes modal, set a private guess tag, and verify it shows
         if (screen.id === 'night-declare') {
           const btnId = vp.isMobile
-            ? 'mobile-seat-notes-btn-3'
+            ? 'mobile-compact-seat-3'
             : 'desktop-seat-notes-btn-3';
           await page.getByTestId(btnId).click();
           await expect(page.getByTestId('seat-notes-modal')).toBeVisible();
           await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Lotus?' }).click();
           await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Close' }).click();
-          if (vp.isMobile) {
-            await expect(page.getByTestId('mobile-seat-3')).toContainText('Lotus?');
-          } else {
+          if (!vp.isMobile) {
             await expect(page.getByTestId('desktop-seat-notes-3')).toContainText('Lotus?');
+          } else {
+            // Re-open compact seat notes to verify private guess persisted
+            await page.getByTestId('mobile-compact-seat-3').click();
+            await expect(page.getByTestId('seat-notes-modal')).toContainText('Lotus?');
+            await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Close' }).click();
           }
         }
 
@@ -387,4 +390,101 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await reopenBtn.click();
     await expect(page.getByTestId('last-night-recap-card')).toBeVisible();
   });
+});
+
+test.describe('Part 2a & 2b: Phone Pinned Action Panel & Laptop Sticky Footer Layout Checks', () => {
+  const PHONE_CHECKS = [
+    { width: 360, height: 740 },
+    { width: 390, height: 844 },
+    { width: 500, height: 844 },
+  ] as const;
+
+  const LAPTOP_CHECKS = [
+    { width: 1280, height: 720 },
+    { width: 1366, height: 768 },
+    { width: 1920, height: 1080 },
+  ] as const;
+
+  const PLAYER_SCREENS = [
+    { id: 'table-4p', players: 4, mainTestId: 'what-do-i-do-btn' },
+    { id: 'draft', players: 7, mainTestId: 'what-do-i-do-btn' },
+    { id: 'table-11p', players: 11, mainTestId: 'prompt-primary-btn' },
+  ] as const;
+
+  for (const vp of PHONE_CHECKS) {
+    for (const sc of PLAYER_SCREENS) {
+      test(`phone ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): compact 3-col chips & main button visible without scrolling`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.goto(`/?demo=${sc.id}`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(320);
+
+        const grid = page.getByTestId('phone-seat-grid');
+        await expect(grid).toBeVisible();
+        await expect(grid).toHaveAttribute('data-compact', 'true');
+
+        const mainBtn = page.getByTestId(sc.mainTestId);
+        await expect(mainBtn).toBeVisible();
+        const box = await mainBtn.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.y).toBeGreaterThanOrEqual(0);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height + 1);
+
+        // Verify the button center is not covered by another element
+        const hitOk = await mainBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const topEl = document.elementFromPoint(cx, cy);
+          return Boolean(topEl && (topEl === el || el.contains(topEl)));
+        });
+        expect(hitOk).toBe(true);
+      });
+    }
+  }
+
+  for (const vp of LAPTOP_CHECKS) {
+    for (const sc of PLAYER_SCREENS) {
+      test(`laptop ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): zero seat overlap & main button visible and uncovered`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.goto(`/?demo=${sc.id}`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(320);
+
+        const tableBox = await page.getByTestId('seat-table-container').boundingBox();
+        const centerBox = await page.getByTestId('table-center-panel').boundingBox();
+        expect(tableBox).not.toBeNull();
+        expect(centerBox).not.toBeNull();
+
+        const seats = page
+          .getByTestId('desktop-seat-ring')
+          .locator(':scope > div > [data-testid^="desktop-seat-"]');
+        expect(await seats.count()).toBe(sc.players);
+
+        for (let i = 0; i < sc.players; i++) {
+          const box = await seats.nth(i).boundingBox();
+          expect(box).not.toBeNull();
+          expect(rectsOverlap(box!, centerBox!, 4)).toBe(false);
+        }
+
+        const mainBtn = page.getByTestId(sc.mainTestId);
+        await expect(mainBtn).toBeVisible();
+        const btnBox = await mainBtn.boundingBox();
+        expect(btnBox).not.toBeNull();
+        expect(btnBox!.y).toBeGreaterThanOrEqual(0);
+        expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(vp.height + 1);
+
+        const hitOk = await mainBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const topEl = document.elementFromPoint(cx, cy);
+          return Boolean(topEl && (topEl === el || el.contains(topEl)));
+        });
+        expect(hitOk).toBe(true);
+      });
+    }
+  }
 });

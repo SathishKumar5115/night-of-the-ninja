@@ -1,6 +1,8 @@
 import {
   applyAction,
+  chooseBotAction,
   createInitialGameState,
+  playerNeedsAction,
   projectStateForPlayer,
   type GameState,
 } from '@notn/engine';
@@ -9,6 +11,8 @@ import {
   type RoomRegistryStatus,
   type RoomSettings,
   type ServerMessage,
+  type TestTableMeta,
+  type TestTableSeatInfo,
   type WaitingGuestInfo,
 } from '@notn/shared';
 import type { MatchPlayerStatCommit } from './accounts-service.js';
@@ -30,6 +34,8 @@ export interface ConnectionMeta {
   accountId?: string | null;
   accountDisplayName?: string | null;
   accountAvatarStandee?: number | null;
+  /** Admin test tables only: which seat this connection is currently viewing/acting as */
+  actingAsPlayerId?: string | null;
 }
 
 export interface RoomConnection {
@@ -40,6 +46,16 @@ export interface RoomConnection {
   setMeta(meta: ConnectionMeta): void;
 }
 
+export interface TestTableLifecycleState {
+  enabled: boolean;
+  ownerAccountId: string | null;
+  ownerSessionToken: string | null;
+  ownerPlayerId: string | null;
+  botPlayerIds: string[];
+  manualBotIds: string[];
+  botRngSeed: number;
+}
+
 export interface RoomLifecycleState {
   created: boolean;
   status: 'ACTIVE' | 'EXPIRED' | 'CLOSED';
@@ -48,6 +64,7 @@ export interface RoomLifecycleState {
   lastActivityAt: number;
   allDisconnectedSince: number | null;
   expireAt: number | null;
+  testTable?: TestTableLifecycleState;
 }
 
 export interface RoomHostOptions {
@@ -208,7 +225,11 @@ export class RoomHost {
   }
 
   /** Marks a newly provisioned room as officially created (via POST /api/rooms). */
-  async markCreated(): Promise<void> {
+  async markCreated(options?: {
+    testTable?: boolean;
+    ownerAccountId?: string | null;
+    ownerSessionToken?: string | null;
+  }): Promise<void> {
     await this.ensureLoaded();
     const nowMs = this.now();
     this.lifecycle.created = true;
@@ -216,9 +237,136 @@ export class RoomHost {
     this.lifecycle.lastActivityAt = nowMs;
     this.lifecycle.allDisconnectedSince = nowMs;
     this.lifecycle.expireAt = nowMs + this.emptyLobbyExpireMs;
+    if (options?.testTable) {
+      this.lifecycle.testTable = {
+        enabled: true,
+        ownerAccountId: options.ownerAccountId ?? null,
+        ownerSessionToken: options.ownerSessionToken ?? null,
+        ownerPlayerId: null,
+        botPlayerIds: [],
+        manualBotIds: [],
+        botRngSeed: randomSeed(),
+      };
+      // Timers default to Off in test tables
+      this.state.settings.timersEnabled = false;
+    }
     await this.persist();
-    await this.syncAlarm();
+    await this.syncAlarm(nowMs);
     await this.syncRegistry();
+  }
+
+  private isTestTable(): boolean {
+    return Boolean(this.lifecycle.testTable?.enabled);
+  }
+
+  private isTestTableOwner(
+    accountId: string | null | undefined,
+    sessionToken: string | null | undefined,
+  ): boolean {
+    const tt = this.lifecycle.testTable;
+    if (!tt?.enabled) return false;
+    if (tt.ownerAccountId) {
+      return Boolean(accountId && accountId === tt.ownerAccountId);
+    }
+    if (tt.ownerSessionToken) {
+      return Boolean(sessionToken && sessionToken === tt.ownerSessionToken);
+    }
+    return false;
+  }
+
+  private isAuthorizedTestOwnerConn(conn: RoomConnection): boolean {
+    const meta = conn.getMeta();
+    if (!meta) return false;
+    return this.isTestTableOwner(meta.accountId, meta.sessionToken);
+  }
+
+  private ensureBotsReadyInLobby(): void {
+    const tt = this.lifecycle.testTable;
+    if (!tt?.enabled || this.state.phase !== 'LOBBY') return;
+    for (const botId of tt.botPlayerIds) {
+      if (
+        this.state.players.some((p) => p.id === botId) &&
+        !this.state.lobbyReadyIds.includes(botId)
+      ) {
+        this.state.lobbyReadyIds.push(botId);
+      }
+    }
+  }
+
+  private buildTestTableMetaFor(conn: RoomConnection): TestTableMeta | null {
+    const tt = this.lifecycle.testTable;
+    if (!tt?.enabled || !this.isAuthorizedTestOwnerConn(conn)) return null;
+    const meta = conn.getMeta();
+    const actingAs = meta?.actingAsPlayerId ?? meta?.playerId ?? tt.ownerPlayerId ?? null;
+    const seats: TestTableSeatInfo[] = this.state.players.map((p) => {
+      const isBot = tt.botPlayerIds.includes(p.id);
+      const isManual = tt.manualBotIds.includes(p.id);
+      const view = projectStateForPlayer(this.state, p.id);
+      return {
+        playerId: p.id,
+        name: p.name,
+        seat: p.seat,
+        isBot,
+        botMode: isBot && isManual ? 'MANUAL' : 'AUTO',
+        waitingForAction: playerNeedsAction(view),
+      };
+    });
+    return {
+      enabled: true,
+      actingAsPlayerId: actingAs,
+      ownerPlayerId: tt.ownerPlayerId,
+      keepLobbyOrder: Boolean(this.state.settings.keepLobbyOrder),
+      seats,
+    };
+  }
+
+  private sendTestMetaTo(conn: RoomConnection): void {
+    const testMeta = this.buildTestTableMetaFor(conn);
+    if (testMeta) {
+      sendMsg(conn, { type: 'TEST_META', meta: testMeta });
+    }
+  }
+
+  private broadcastTestMeta(): void {
+    if (!this.isTestTable()) return;
+    for (const conn of this.getConnections()) {
+      this.sendTestMetaTo(conn);
+    }
+  }
+
+  /**
+   * Synchronously drains all Auto bot moves in the current server run without scheduling extra alarms.
+   */
+  private drainAutoBots(nowMs: number, maxSteps = 80): number {
+    const tt = this.lifecycle.testTable;
+    if (!tt?.enabled) return 0;
+    let executed = 0;
+
+    while (executed < maxSteps) {
+      if (this.state.phase === 'LOBBY' || this.state.phase === 'GAME_OVER') break;
+      let actedThisPass = false;
+
+      for (const botId of tt.botPlayerIds) {
+        if (tt.manualBotIds.includes(botId)) continue;
+        const botView = projectStateForPlayer(this.state, botId);
+        if (!playerNeedsAction(botView)) continue;
+        const pick = chooseBotAction(botView, tt.botRngSeed);
+        tt.botRngSeed = pick.nextSeed;
+        if (!pick.action) continue;
+        const res = applyAction(this.state, pick.action, nowMs);
+        if (res.ok) {
+          this.state = res.state;
+          this.lifecycle.lastActivityAt = nowMs;
+          executed++;
+          actedThisPass = true;
+          break;
+        }
+      }
+
+      if (!actedThisPass) break;
+    }
+
+    return executed;
   }
 
   /** Admin action: forcibly close a stuck room, disconnect all clients, and free member locks. */
@@ -302,6 +450,7 @@ export class RoomHost {
       })),
       lastActivityAt: this.lifecycle.lastActivityAt,
       members,
+      ...(this.isTestTable() ? { isTestTable: true } : {}),
     };
 
     try {
@@ -342,6 +491,7 @@ export class RoomHost {
   }
 
   private async maybeRecordMatchStats(): Promise<void> {
+    if (this.isTestTable()) return;
     if (this.state.phase !== 'GAME_OVER' || this.statsRecorded || !this.onGameOver) {
       return;
     }
@@ -481,7 +631,9 @@ export class RoomHost {
 
   private sendViewTo(conn: RoomConnection): void {
     const meta = conn.getMeta();
-    const viewerId = meta ? meta.playerId : null;
+    const viewerId = this.isTestTable()
+      ? (meta?.actingAsPlayerId ?? meta?.playerId ?? null)
+      : (meta ? meta.playerId : null);
     const view = projectStateForPlayer(this.state, viewerId);
     sendMsg(conn, { type: 'STATE', view });
   }
@@ -537,7 +689,20 @@ export class RoomHost {
       const meta = conn.getMeta();
       if (meta && meta.sessionToken) {
         this.sendViewTo(conn);
+        this.sendTestMetaTo(conn);
       }
+      return;
+    }
+
+    if (
+      msg.type === 'TEST_ADD_BOT' ||
+      msg.type === 'TEST_REMOVE_BOT' ||
+      msg.type === 'TEST_SET_SEAT' ||
+      msg.type === 'TEST_SET_BOT_MODE' ||
+      msg.type === 'TEST_STEP_BOTS' ||
+      msg.type === 'TEST_RUN_TO_NEXT_ROUND'
+    ) {
+      await this.handleTestMessage(conn, msg, nowMs);
       return;
     }
 
@@ -646,6 +811,84 @@ export class RoomHost {
       accountDisplayName: existingMeta?.accountDisplayName ?? null,
       accountAvatarStandee: existingMeta?.accountAvatarStandee ?? null,
     };
+
+    // 0a. Private admin test table gate: ONLY the owner can connect (never spectators or other users)
+    if (this.isTestTable()) {
+      if (!this.isTestTableOwner(authFields.accountId, sessionToken)) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'TEST_TABLE_PRIVATE',
+          message: 'This is a private test table.',
+        });
+        conn.close(4003, 'Private test table');
+        return;
+      }
+
+      const tt = this.lifecycle.testTable!;
+      let ownerSeat = tt.ownerPlayerId
+        ? this.state.players.find((p) => p.id === tt.ownerPlayerId)
+        : undefined;
+
+      if (!ownerSeat && this.state.phase === 'LOBBY') {
+        const ownerId = `p-${this.state.nextSeq}`;
+        const joinName = authFields.accountDisplayName || name || 'Admin';
+        const res = applyAction(
+          this.state,
+          {
+            type: 'JOIN_PLAYER',
+            playerId: ownerId,
+            name: joinName,
+            avatarStandee: authFields.accountId ? authFields.accountAvatarStandee : null,
+            profileId: authFields.accountId ?? null,
+          },
+          nowMs,
+        );
+        if (res.ok) {
+          this.state = res.state;
+          tt.ownerPlayerId = ownerId;
+          ownerSeat = this.state.players.find((p) => p.id === ownerId);
+          this.tokenToPlayerId[sessionToken] = ownerId;
+          if (authFields.accountId) {
+            this.accountIdToPlayerId[authFields.accountId] = ownerId;
+          }
+          this.mintRejoinCodeForPlayer(ownerId);
+        }
+      }
+
+      const activeSeatId = ownerSeat?.id ?? tt.ownerPlayerId ?? null;
+      if (ownerSeat) {
+        const connRes = applyAction(
+          this.state,
+          { type: 'SET_CONNECTION', playerId: ownerSeat.id, connected: true },
+          nowMs,
+        );
+        if (connRes.ok) this.state = connRes.state;
+      }
+
+      // Do NOT kick other owner connections (allows Device Preview iframes with independent actingAsPlayerId!)
+      conn.setMeta({
+        ...authFields,
+        playerId: activeSeatId,
+        sessionToken,
+        guestName: null,
+        actingAsPlayerId: existingMeta?.actingAsPlayerId ?? activeSeatId,
+      });
+
+      this.markRoomActive(nowMs);
+      await this.persist();
+      await this.syncAlarm(nowMs);
+      sendMsg(conn, {
+        type: 'WELCOME',
+        playerId: conn.getMeta()?.actingAsPlayerId ?? activeSeatId,
+        sessionToken,
+        roomCode: this.roomCode,
+        rejoinCode: activeSeatId ? this.getRejoinCodeForPlayer(activeSeatId) : null,
+      });
+      this.broadcastViews();
+      this.broadcastTestMeta();
+      await this.syncRegistry();
+      return;
+    }
 
     // 0b. Kicked-player ban check (blocks rejoining via link OR rejoin code)
     const isKicked =
@@ -978,7 +1221,10 @@ export class RoomHost {
       });
       return;
     }
-    if (!meta.playerId) {
+    const effectivePlayerId = this.isTestTable()
+      ? (meta.actingAsPlayerId ?? meta.playerId)
+      : meta.playerId;
+    if (!effectivePlayerId) {
       sendMsg(conn, {
         type: 'ERROR',
         code: 'SPECTATOR_READ_ONLY',
@@ -994,13 +1240,24 @@ export class RoomHost {
       });
       return;
     }
-    if ('playerId' in action && action.playerId !== meta.playerId) {
-      sendMsg(conn, {
-        type: 'ERROR',
-        code: 'SPOOFED_PLAYER',
-        message: 'Action playerId does not match authenticated seat.',
-      });
-      return;
+    if ('playerId' in action && action.playerId !== effectivePlayerId) {
+      // In a test table, allow the owner to send host-level lobby/rematch controls even if viewing another seat
+      const isOwnerHostAction =
+        this.isTestTable() &&
+        this.isAuthorizedTestOwnerConn(conn) &&
+        (action.type === 'START_GAME' ||
+          action.type === 'UPDATE_SETTINGS' ||
+          action.type === 'REMATCH' ||
+          action.type === 'TOGGLE_PAUSE') &&
+        action.playerId === this.state.hostId;
+      if (!isOwnerHostAction) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'SPOOFED_PLAYER',
+          message: 'Action playerId does not match authenticated seat.',
+        });
+        return;
+      }
     }
 
     const res = applyAction(this.state, action, nowMs);
@@ -1080,12 +1337,279 @@ export class RoomHost {
       this.statsRecorded = false;
     }
 
+    // In test tables: bots stay always ready in lobby, and Auto bots act synchronously in the same run
+    if (this.isTestTable()) {
+      this.ensureBotsReadyInLobby();
+      this.drainAutoBots(nowMs);
+    }
+
     await this.persist();
-    await this.syncAlarm();
+    await this.syncAlarm(nowMs);
     this.broadcastViews();
     this.sendHostRoster();
+    this.broadcastTestMeta();
     await this.syncRegistry();
     await this.maybeRecordMatchStats();
+  }
+
+  private async handleTestMessage(
+    conn: RoomConnection,
+    msg: Extract<
+      import('@notn/shared').ClientMessage,
+      {
+        type:
+          | 'TEST_ADD_BOT'
+          | 'TEST_REMOVE_BOT'
+          | 'TEST_SET_SEAT'
+          | 'TEST_SET_BOT_MODE'
+          | 'TEST_STEP_BOTS'
+          | 'TEST_RUN_TO_NEXT_ROUND';
+      }
+    >,
+    nowMs: number,
+  ): Promise<void> {
+    if (!this.isTestTable()) {
+      sendMsg(conn, {
+        type: 'ERROR',
+        code: 'TEST_TABLE_ONLY',
+        message: 'Test table controls are not available in normal rooms.',
+      });
+      return;
+    }
+    if (!this.isAuthorizedTestOwnerConn(conn)) {
+      sendMsg(conn, {
+        type: 'ERROR',
+        code: 'TEST_TABLE_FORBIDDEN',
+        message: 'Only the test table owner can use test controls.',
+      });
+      return;
+    }
+
+    const tt = this.lifecycle.testTable!;
+
+    if (msg.type === 'TEST_ADD_BOT') {
+      if (this.state.phase !== 'LOBBY') {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'INVALID_PHASE',
+          message: 'Can only add bots in the lobby.',
+        });
+        return;
+      }
+      if (this.state.players.length >= 11) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'ROOM_FULL',
+          message: 'Room is already full (11 players).',
+        });
+        return;
+      }
+      const existingNames = new Set(this.state.players.map((p) => p.name));
+      let botNum = 2;
+      while (existingNames.has(`Bot ${botNum}`) && botNum < 99) {
+        botNum++;
+      }
+      const botId = `bot-${this.state.nextSeq}`;
+      const joinRes = applyAction(
+        this.state,
+        { type: 'JOIN_PLAYER', playerId: botId, name: `Bot ${botNum}` },
+        nowMs,
+      );
+      if (!joinRes.ok) {
+        sendMsg(conn, { type: 'ERROR', code: joinRes.code, message: joinRes.error });
+        return;
+      }
+      this.state = joinRes.state;
+      tt.botPlayerIds.push(botId);
+      this.ensureBotsReadyInLobby();
+      this.markRoomActive(nowMs);
+      await this.persist();
+      await this.syncAlarm(nowMs);
+      this.broadcastViews();
+      this.broadcastTestMeta();
+      await this.syncRegistry();
+      return;
+    }
+
+    if (msg.type === 'TEST_REMOVE_BOT') {
+      if (this.state.phase !== 'LOBBY') {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'INVALID_PHASE',
+          message: 'Can only remove bots in the lobby.',
+        });
+        return;
+      }
+      if (!tt.botPlayerIds.includes(msg.playerId)) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'NOT_A_BOT',
+          message: 'Target player is not a bot.',
+        });
+        return;
+      }
+      const leaveRes = applyAction(
+        this.state,
+        { type: 'LEAVE_PLAYER', playerId: msg.playerId },
+        nowMs,
+      );
+      if (leaveRes.ok) {
+        this.state = leaveRes.state;
+      }
+      tt.botPlayerIds = tt.botPlayerIds.filter((id) => id !== msg.playerId);
+      tt.manualBotIds = tt.manualBotIds.filter((id) => id !== msg.playerId);
+      // Reset any connection that was viewing the removed bot back to owner
+      for (const c of this.getConnections()) {
+        const m = c.getMeta();
+        if (m && m.actingAsPlayerId === msg.playerId) {
+          c.setMeta({ ...m, actingAsPlayerId: tt.ownerPlayerId });
+        }
+      }
+      this.markRoomActive(nowMs);
+      await this.persist();
+      await this.syncAlarm(nowMs);
+      this.broadcastViews();
+      this.broadcastTestMeta();
+      await this.syncRegistry();
+      return;
+    }
+
+    if (msg.type === 'TEST_SET_SEAT') {
+      const target = this.state.players.find((p) => p.id === msg.playerId);
+      if (!target) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'UNKNOWN_PLAYER',
+          message: 'Seat not found.',
+        });
+        return;
+      }
+      const meta = conn.getMeta()!;
+      conn.setMeta({ ...meta, actingAsPlayerId: target.id });
+      this.sendViewTo(conn);
+      this.sendTestMetaTo(conn);
+      return;
+    }
+
+    if (msg.type === 'TEST_SET_BOT_MODE') {
+      if (!tt.botPlayerIds.includes(msg.playerId)) {
+        sendMsg(conn, {
+          type: 'ERROR',
+          code: 'NOT_A_BOT',
+          message: 'Only bot seats can switch Auto/Manual mode.',
+        });
+        return;
+      }
+      if (msg.mode === 'MANUAL') {
+        if (!tt.manualBotIds.includes(msg.playerId)) {
+          tt.manualBotIds.push(msg.playerId);
+        }
+      } else {
+        tt.manualBotIds = tt.manualBotIds.filter((id) => id !== msg.playerId);
+        this.drainAutoBots(nowMs);
+      }
+      this.markRoomActive(nowMs);
+      await this.persist();
+      await this.syncAlarm(nowMs);
+      this.broadcastViews();
+      this.broadcastTestMeta();
+      await this.syncRegistry();
+      return;
+    }
+
+    if (msg.type === 'TEST_STEP_BOTS') {
+      if (this.state.phase === 'LOBBY' || this.state.phase === 'GAME_OVER') return;
+      let stepped = false;
+      // 1. Try one waiting bot action first
+      for (const botId of tt.botPlayerIds) {
+        const botView = projectStateForPlayer(this.state, botId);
+        if (!playerNeedsAction(botView)) continue;
+        const pick = chooseBotAction(botView, tt.botRngSeed);
+        tt.botRngSeed = pick.nextSeed;
+        if (!pick.action) continue;
+        const res = applyAction(this.state, pick.action, nowMs);
+        if (res.ok) {
+          this.state = res.state;
+          stepped = true;
+          break;
+        }
+      }
+      // 2. If no bot needed an action, advance a non-interactive beat (ANNOUNCE / PHASE_END / REVEAL / SCORING)
+      if (!stepped) {
+        const specView = projectStateForPlayer(this.state, null);
+        if (
+          !specView.prompt ||
+          specView.prompt.kind === 'PHASE_BEAT' ||
+          this.state.phase === 'HOUSE_REVEAL' ||
+          this.state.phase === 'SCORING'
+        ) {
+          const beatRes = applyAction(
+            this.state,
+            { type: 'ADVANCE_TIMEOUT', stepId: this.state.stepId },
+            nowMs,
+          );
+          if (beatRes.ok) {
+            this.state = beatRes.state;
+            stepped = true;
+          }
+        }
+      }
+      if (stepped) {
+        this.markRoomActive(nowMs);
+        await this.persist();
+        await this.syncAlarm(nowMs);
+        this.broadcastViews();
+        this.broadcastTestMeta();
+        await this.syncRegistry();
+      }
+      return;
+    }
+
+    if (msg.type === 'TEST_RUN_TO_NEXT_ROUND') {
+      if (this.state.phase === 'LOBBY' || this.state.phase === 'GAME_OVER') return;
+      const startRound = this.state.round?.number ?? 0;
+      for (let i = 0; i < 250; i++) {
+        if (this.state.phase === 'GAME_OVER' || this.state.phase === 'LOBBY') break;
+        const curRound = this.state.round?.number ?? 0;
+        if (curRound > startRound && this.state.phase === 'HOUSE_VIEW') break;
+
+        let acted = false;
+        for (const p of this.state.players) {
+          const pView = projectStateForPlayer(this.state, p.id);
+          if (!playerNeedsAction(pView)) continue;
+          const pick = chooseBotAction(pView, tt.botRngSeed);
+          tt.botRngSeed = pick.nextSeed;
+          if (!pick.action) continue;
+          const res = applyAction(this.state, pick.action, nowMs);
+          if (res.ok) {
+            this.state = res.state;
+            acted = true;
+            break;
+          }
+        }
+
+        if (!acted) {
+          const beatRes = applyAction(
+            this.state,
+            { type: 'ADVANCE_TIMEOUT', stepId: this.state.stepId },
+            nowMs,
+          );
+          if (beatRes.ok) {
+            this.state = beatRes.state;
+          } else {
+            break;
+          }
+        }
+      }
+      // Also drain auto bots ready for the new round's HOUSE_VIEW
+      this.drainAutoBots(nowMs);
+      this.markRoomActive(nowMs);
+      await this.persist();
+      await this.syncAlarm(nowMs);
+      this.broadcastViews();
+      this.broadcastTestMeta();
+      await this.syncRegistry();
+    }
   }
 
   async onClose(conn: RoomConnection): Promise<void> {
@@ -1233,6 +1757,9 @@ export class RoomHost {
       if (res.ok) {
         this.state = res.state;
         this.lifecycle.lastActivityAt = effectiveNow;
+        if (this.isTestTable()) {
+          this.drainAutoBots(effectiveNow);
+        }
         if (this.state.stepId !== prevStepId) {
           this.stalledAlarmRunTimestamps = [];
         } else {
@@ -1241,6 +1768,7 @@ export class RoomHost {
         await this.syncAlarm(effectiveNow);
         await this.persist();
         this.broadcastViews();
+        this.broadcastTestMeta();
         await this.syncRegistry();
         await this.maybeRecordMatchStats();
         return;

@@ -2,10 +2,12 @@ import { useState } from 'react';
 import {
   ROOM_SETTINGS_PRESETS,
   type AuthUser,
+  type ClientMessage,
   type GameAction,
   type PlayerGameView,
   type RoomSettings,
   type RoomSettingsPresetKey,
+  type TestTableMeta,
 } from '@notn/shared';
 import { buildResponsiveSrcSet, getStandeeArtBase } from '../lib/theme.js';
 import { NumberStepper } from './NumberStepper.js';
@@ -16,10 +18,25 @@ interface LobbyScreenProps {
   view: PlayerGameView;
   playerId: string | null;
   currentUser: AuthUser | null;
+  testMeta?: TestTableMeta | null;
   error: string | null;
   muted: boolean;
   onToggleMute: () => void;
   onAction: (action: GameAction) => void;
+  onSendTestMessage?: (
+    msg: Extract<
+      ClientMessage,
+      {
+        type:
+          | 'TEST_ADD_BOT'
+          | 'TEST_REMOVE_BOT'
+          | 'TEST_SET_SEAT'
+          | 'TEST_SET_BOT_MODE'
+          | 'TEST_STEP_BOTS'
+          | 'TEST_RUN_TO_NEXT_ROUND';
+      }
+    >,
+  ) => void;
   onOpenGuidebook: () => void;
   onOpenSeatMenu: () => void;
   onOpenLeaderboard: () => void;
@@ -79,10 +96,12 @@ export function LobbyScreen({
   view,
   playerId,
   currentUser,
+  testMeta = null,
   error,
   muted,
   onToggleMute,
   onAction,
+  onSendTestMessage,
   onOpenGuidebook,
   onOpenSeatMenu,
   onOpenLeaderboard,
@@ -167,6 +186,31 @@ export function LobbyScreen({
       <TableBackground mood="night" />
 
       <div className="paper-panel paper-deckled relative z-10 w-full max-w-3xl space-y-5 overflow-hidden rounded-2xl border p-5 backdrop-blur-md">
+        {testMeta?.enabled && (
+          <div
+            data-testid="test-table-ribbon"
+            className="relative flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100"
+          >
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[0.62rem] font-extrabold uppercase tracking-wider text-night-deep">
+                Test Table
+              </span>
+              <span className="font-semibold">
+                Private admin sandbox · No stats recorded · Bots are always ready
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="test-add-bot-btn"
+              disabled={view.players.length >= 11}
+              onClick={() => onSendTestMessage?.({ type: 'TEST_ADD_BOT' })}
+              className="btn-seal px-3 py-1.5 text-xs"
+            >
+              + Add Bot ({view.players.length}/11)
+            </button>
+          </div>
+        )}
+
         {/* Room code & link */}
         <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-night-rim/45 pb-4">
           <div>
@@ -311,19 +355,36 @@ export function LobbyScreen({
                   </div>
 
                   {isHost && p.id !== playerId && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAction({
-                          type: 'KICK_PLAYER',
-                          playerId: playerId!,
-                          targetPlayerId: p.id,
-                        })
-                      }
-                      className="btn-seal-crimson px-2 py-1 text-[0.65rem]"
-                    >
-                      Kick
-                    </button>
+                    testMeta?.enabled &&
+                    testMeta.seats.some((s) => s.playerId === p.id && s.isBot) ? (
+                      <button
+                        type="button"
+                        data-testid={`test-remove-bot-${p.id}`}
+                        onClick={() =>
+                          onSendTestMessage?.({
+                            type: 'TEST_REMOVE_BOT',
+                            playerId: p.id,
+                          })
+                        }
+                        className="btn-seal-crimson px-2 py-1 text-[0.65rem]"
+                      >
+                        Remove
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAction({
+                            type: 'KICK_PLAYER',
+                            playerId: playerId!,
+                            targetPlayerId: p.id,
+                          })
+                        }
+                        className="btn-seal-crimson px-2 py-1 text-[0.65rem]"
+                      >
+                        Kick
+                      </button>
+                    )
                   )}
                 </li>
               );
@@ -400,17 +461,36 @@ export function LobbyScreen({
               )}
             </div>
 
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => updateSettings({ timersEnabled: !settings.timersEnabled })}
-              aria-pressed={!settings.timersEnabled}
-              className={`px-2.5 py-1 text-[0.7rem] ${
-                settings.timersEnabled ? 'btn-tab btn-tab-gold' : 'btn-seal'
-              }`}
-            >
-              {settings.timersEnabled ? 'Timers: On' : 'Timers: Off'}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {testMeta?.enabled && (
+                <button
+                  type="button"
+                  data-testid="toggle-keep-lobby-order"
+                  disabled={!isHost}
+                  aria-pressed={Boolean(settings.keepLobbyOrder)}
+                  onClick={() =>
+                    updateSettings({ keepLobbyOrder: !settings.keepLobbyOrder })
+                  }
+                  className={`px-2.5 py-1 text-[0.7rem] ${
+                    settings.keepLobbyOrder ? 'btn-seal' : 'btn-tab'
+                  }`}
+                >
+                  Keep lobby order: {settings.keepLobbyOrder ? 'On' : 'Off'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={() => updateSettings({ timersEnabled: !settings.timersEnabled })}
+                aria-pressed={!settings.timersEnabled}
+                className={`px-2.5 py-1 text-[0.7rem] ${
+                  settings.timersEnabled ? 'btn-tab btn-tab-gold' : 'btn-seal'
+                }`}
+              >
+                {settings.timersEnabled ? 'Timers: On' : 'Timers: Off'}
+              </button>
+            </div>
           </div>
 
           {/* Per-step timer lengths (custom paper steppers, zero browser number spinners) */}

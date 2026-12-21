@@ -1,0 +1,393 @@
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { expect, test } from '@playwright/test';
+import { AccountsService, type D1LikeDatabase } from '../../../apps/server/src/accounts-service.js';
+import { handleApiRequest, type ApiEnv, type InitRoomOptions } from '../../../apps/server/src/api.js';
+import { getSessionTokenFromRequest } from '../../../apps/server/src/cookies.js';
+import {
+  RoomHost,
+  type ConnectionMeta,
+  type RoomConnection,
+  type RoomStorageAdapter,
+} from '../../../apps/server/src/room-host.js';
+import { RoomRegistryService } from '../../../apps/server/src/room-registry.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const MIGRATION_1 = readFileSync(
+  join(__dirname, '../../../apps/server/migrations/0001_accounts_and_stats.sql'),
+  'utf8',
+);
+const MIGRATION_2 = readFileSync(
+  join(__dirname, '../../../apps/server/migrations/0002_room_registry.sql'),
+  'utf8',
+);
+
+const TEST_SCREENSHOT_DIR =
+  process.env.NOTN_TEST_TABLE_SCREENSHOT_DIR ||
+  join(process.cwd(), 'e2e', 'screenshots', 'test-table');
+mkdirSync(TEST_SCREENSHOT_DIR, { recursive: true });
+
+const require = createRequire(import.meta.url);
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { WebSocketServer } = require('ws') as {
+  WebSocketServer: new (opts: { noServer: boolean }) => {
+    handleUpgrade: (
+      req: import('node:http').IncomingMessage,
+      socket: import('node:net').Socket,
+      head: Buffer,
+      cb: (ws: import('node:events').EventEmitter & {
+        readyState: number;
+        send: (data: string) => void;
+        close: (code?: number, reason?: string) => void;
+      }) => void,
+    ) => void;
+    close: (cb?: () => void) => void;
+  };
+};
+
+function createTestD1(): D1LikeDatabase {
+  const db = new DatabaseSync(':memory:');
+  db.exec(MIGRATION_1);
+  db.exec(MIGRATION_2);
+  return {
+    prepare(query: string) {
+      let bound: unknown[] = [];
+      const stmt = {
+        bind(...values: unknown[]) {
+          bound = values;
+          return stmt;
+        },
+        async first<T = Record<string, unknown>>() {
+          const row = db.prepare(query).get(...(bound as never[]));
+          return (row ?? null) as T | null;
+        },
+        async all<T = Record<string, unknown>>() {
+          const rows = db.prepare(query).all(...(bound as never[]));
+          return { results: rows as T[] };
+        },
+        async run() {
+          const info = db.prepare(query).run(...(bound as never[]));
+          return { success: true, meta: { changes: Number(info.changes) } };
+        },
+      };
+      return stmt;
+    },
+  };
+}
+
+class LocalTestStorage implements RoomStorageAdapter {
+  private map = new Map<string, unknown>();
+  private alarmTimer: ReturnType<typeof setTimeout> | null = null;
+  public onAlarmCallback: (() => void) | null = null;
+
+  async get<T>(key: string): Promise<T | undefined> {
+    const val = this.map.get(key);
+    return val === undefined ? undefined : (JSON.parse(JSON.stringify(val)) as T);
+  }
+  async put<T>(key: string, value: T): Promise<void> {
+    this.map.set(key, JSON.parse(JSON.stringify(value)));
+  }
+  async setAlarm(timestampMs: number): Promise<void> {
+    if (this.alarmTimer) clearTimeout(this.alarmTimer);
+    const delay = Math.max(5, timestampMs - Date.now());
+    this.alarmTimer = setTimeout(() => {
+      this.alarmTimer = null;
+      this.onAlarmCallback?.();
+    }, delay);
+  }
+  async deleteAlarm(): Promise<void> {
+    if (this.alarmTimer) {
+      clearTimeout(this.alarmTimer);
+      this.alarmTimer = null;
+    }
+  }
+  dispose(): void {
+    if (this.alarmTimer) {
+      clearTimeout(this.alarmTimer);
+      this.alarmTimer = null;
+    }
+  }
+}
+
+async function startTestTableServer(port = 8789) {
+  const db = createTestD1();
+  const adminUsername = 'admin_sensei';
+  const registry = new RoomRegistryService({ db });
+  const accounts = new AccountsService({ db, adminUsername });
+  const rooms = new Map<
+    string,
+    { host: RoomHost; storage: LocalTestStorage; conns: Set<RoomConnection> }
+  >();
+  let connSeq = 1;
+
+  function ensureRoom(rawCode: string) {
+    const code = rawCode.toUpperCase();
+    let entry = rooms.get(code);
+    if (!entry) {
+      const storage = new LocalTestStorage();
+      const conns = new Set<RoomConnection>();
+      const host = new RoomHost({
+        roomCode: code,
+        storage,
+        requireCreated: true,
+        getConnections: () => Array.from(conns),
+        settings: {
+          phaseBeatMs: 500,
+          revealBeatMs: 1_000,
+          scoringBeatMs: 1_000,
+        },
+        onCheckActiveRoom: (opts) => registry.findActiveRoomForMember(opts),
+        onRegistrySync: (snap) => registry.syncRoomSnapshot(snap),
+      });
+      storage.onAlarmCallback = () => {
+        void host.onAlarm();
+      };
+      entry = { host, storage, conns };
+      rooms.set(code, entry);
+    }
+    return entry;
+  }
+
+  const apiEnv: ApiEnv = {
+    DB: db,
+    ADMIN_USERNAME: adminUsername,
+    onInitRoom: async (code: string, opts?: InitRoomOptions) => {
+      const entry = ensureRoom(code);
+      await entry.host.markCreated(opts);
+    },
+    onCloseRoom: async (code: string, reason?: string) => {
+      const entry = ensureRoom(code);
+      await entry.host.closeByAdmin(reason);
+    },
+  };
+
+  const wss = new WebSocketServer({ noServer: true });
+  const httpServer: HttpServer = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    if (url.pathname.startsWith('/api/')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const rawBody = Buffer.concat(chunks);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') headers.set(k, v);
+      }
+      const fetchReq = new Request(url.toString(), {
+        method: req.method ?? 'GET',
+        headers,
+        body: rawBody.length > 0 && req.method !== 'GET' ? rawBody : undefined,
+      });
+      const response = await handleApiRequest(fetchReq, apiEnv);
+      if (response) {
+        const outHeaders: Record<string, string | string[]> = {};
+        response.headers.forEach((v, k) => {
+          outHeaders[k] = v;
+        });
+        res.writeHead(response.status, outHeaders);
+        res.end(Buffer.from(await response.arrayBuffer()));
+        return;
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const match = /^\/parties\/game-room\/([^/]+)/.exec(url.pathname);
+    if (!match) {
+      socket.destroy();
+      return;
+    }
+    const roomCode = decodeURIComponent(match[1]!).toUpperCase();
+    const room = ensureRoom(roomCode);
+
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (typeof v === 'string') headers.set(k, v);
+    }
+    const upgradeReq = new Request(url.toString(), { headers });
+    const cookieTok = getSessionTokenFromRequest(upgradeReq);
+
+    wss.handleUpgrade(req, socket, head, async (ws) => {
+      const user = await accounts.getSessionUser(cookieTok);
+      let meta: ConnectionMeta | null = user
+        ? {
+            playerId: null,
+            sessionToken: null,
+            guestName: null,
+            accountId: user.id,
+            accountDisplayName: user.displayName,
+            accountAvatarStandee: user.avatarStandee,
+          }
+        : null;
+
+      const conn: RoomConnection = {
+        id: `c-${connSeq++}`,
+        send: (payload) => {
+          if (ws.readyState === 1) ws.send(payload);
+        },
+        close: (code, reason) => {
+          try {
+            ws.close(code, reason);
+          } catch {
+            // ignore
+          }
+        },
+        getMeta: () => meta,
+        setMeta: (m) => {
+          meta = m;
+        },
+      };
+      room.conns.add(conn);
+      await room.host.onConnect(conn);
+
+      ws.on('message', (data: Buffer | string) => {
+        void room.host.onMessage(conn, String(data));
+      });
+      ws.on('close', () => {
+        room.conns.delete(conn);
+        void room.host.onClose(conn);
+      });
+    });
+  });
+
+  await new Promise<void>((resolve) => httpServer.listen(port, '127.0.0.1', resolve));
+  return {
+    close: async () => {
+      for (const r of rooms.values()) r.storage.dispose();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    },
+  };
+}
+
+test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.setTimeout(90_000);
+
+  let server: Awaited<ReturnType<typeof startTestTableServer>>;
+
+  test.beforeAll(async () => {
+    server = await startTestTableServer(8789);
+  });
+
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test('admin creates test table, adds 4 bots, switches seats, plays Manual bot, previews all 4 sizes, and normal room hides __notnTest', async ({
+    browser,
+  }) => {
+    // 1. Normal room check: window.__notnTest must be strictly undefined!
+    const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const guestPage = await guestCtx.newPage();
+    await guestPage.goto('/');
+    await guestPage.locator('input[placeholder="e.g. Kenji"]').fill('GuestKenji');
+    await guestPage.getByRole('button', { name: 'Create New Room' }).click();
+    await expect(guestPage.getByText('Shinobi Seated')).toBeVisible({ timeout: 10_000 });
+    const normalHasHook = await guestPage.evaluate(
+      () => typeof (window as unknown as { __notnTest?: unknown }).__notnTest !== 'undefined',
+    );
+    expect(normalHasHook).toBe(false);
+    await guestCtx.close();
+
+    // 2. Admin signs up and creates a Test Table
+    const adminCtx = await browser.newContext({ viewport: { width: 1366, height: 860 } });
+    const page = await adminCtx.newPage();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Sign In / Sign Up' }).click();
+    const authModal = page.getByTestId('auth-modal');
+    await authModal.getByRole('button', { name: 'Sign Up', exact: true }).click();
+    await authModal.getByLabel('Username').fill('admin_sensei');
+    await authModal.getByLabel('Password').fill('AdminPass123!');
+    await authModal.getByRole('button', { name: 'Create Account' }).click();
+
+    // Test table button appears for admin
+    const testTableBtn = page.getByTestId('create-test-table-btn');
+    await expect(testTableBtn).toBeVisible({ timeout: 10_000 });
+    await testTableBtn.click();
+
+    await expect(page.getByTestId('test-table-ribbon')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Timers: Off')).toBeVisible();
+
+    // Add 4 bots (5 seated total)
+    const addBotBtn = page.getByTestId('test-add-bot-btn');
+    for (let i = 0; i < 4; i++) {
+      await addBotBtn.click();
+      await page.waitForTimeout(120);
+    }
+    await expect(page.getByText('Shinobi Seated (5/11)')).toBeVisible({ timeout: 5_000 });
+
+    // Enable Keep lobby order, mark admin Ready, and start
+    await page.getByTestId('toggle-keep-lobby-order').click();
+    await page.getByTestId('lobby-ready-toggle').click();
+    await page.getByRole('button', { name: /^Start Game$/ }).click();
+
+    // Seat bar is visible and window.__notnTest is populated
+    await expect(page.getByTestId('test-table-bar')).toBeVisible({ timeout: 10_000 });
+    const testHookInfo = await page.evaluate(() => {
+      const hook = (window as unknown as { __notnTest?: { room?: string; messages?: unknown[] } })
+        .__notnTest;
+      return {
+        defined: Boolean(hook),
+        hasRoom: Boolean(hook?.room),
+        msgCount: hook?.messages?.length ?? 0,
+      };
+    });
+    expect(testHookInfo.defined).toBe(true);
+    expect(testHookInfo.hasRoom).toBe(true);
+    expect(testHookInfo.msgCount).toBeGreaterThan(0);
+
+    // Screenshot seat bar on live test table
+    await page.screenshot({
+      path: join(TEST_SCREENSHOT_DIR, 'test-table-seat-bar.png'),
+      fullPage: false,
+    });
+
+    // Switch Bot 2 to Manual so we verify playing a manual bot via Follow the action
+    const firstBotModeBtn = page.locator('[data-testid^="test-bot-mode-"]').first();
+    await firstBotModeBtn.click();
+    await expect(firstBotModeBtn).toHaveText('Manual');
+
+    // Ready Sensei on House View -> Auto bots already readied -> enters Draft Pick 1
+    await page.getByRole('button', { name: 'Ready for Draft' }).click();
+    await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 8_000 });
+
+    // Pick 1 for Sensei, then Follow the action automatically switches to Manual Bot 2!
+    await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
+    await page.waitForTimeout(250);
+    // Manual bot now needs Draft Pick 1 too
+    await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 5_000 });
+    await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
+    await expect(page.getByText(/Ninja Draft · Pick 2 of 2/)).toBeVisible({ timeout: 8_000 });
+
+    // Fast-forward to Round 2 via "Next Round" button
+    await page.getByTestId('test-next-round-btn').click();
+    await expect(page.getByText(/Round 2 · Secret Allegiance|Final Standings/)).toBeVisible({
+      timeout: 12_000,
+    });
+
+    // Open all 4 Device Preview sizes and screenshot each one
+    for (const presetId of ['360x740', '390x844', '768x1024', '1366x768'] as const) {
+      await page.getByTestId(`test-preview-${presetId}`).click();
+      const modal = page.getByTestId('device-preview-modal');
+      await expect(modal).toBeVisible();
+      const frame = page.frameLocator('[data-testid="device-preview-modal"] iframe');
+      await expect(frame.getByTestId('test-table-bar')).toBeVisible({ timeout: 10_000 });
+      await page.waitForTimeout(250);
+      await page.screenshot({
+        path: join(TEST_SCREENSHOT_DIR, `test-table-preview-${presetId}.png`),
+        fullPage: false,
+      });
+      await page.getByTestId('close-device-preview-btn').click();
+      await expect(modal).toHaveCount(0);
+    }
+
+    await adminCtx.close();
+  });
+});

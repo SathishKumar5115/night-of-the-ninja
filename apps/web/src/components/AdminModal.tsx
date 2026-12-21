@@ -3,6 +3,7 @@ import type { AdminRoomInfo, AuthUser } from '@notn/shared';
 import {
   adminResetPassword,
   ApiError,
+  cleanupStaleAdminRooms,
   closeAdminRoom,
   fetchAdminRooms,
 } from '../lib/api.js';
@@ -33,6 +34,8 @@ export function AdminModal({
 }: AdminModalProps) {
   const [rooms, setRooms] = useState<AdminRoomInfo[]>(demoRooms ?? []);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [cleaningStale, setCleaningStale] = useState(false);
+  const [roomsNotice, setRoomsNotice] = useState<string | null>(null);
   const [roomsError, setRoomsError] = useState<string | null>(null);
   const [confirmCloseCode, setConfirmCloseCode] = useState<string | null>(null);
   const [closingCode, setClosingCode] = useState<string | null>(null);
@@ -82,9 +85,15 @@ export function AdminModal({
     }
     setClosingCode(roomCode);
     setRoomsError(null);
+    setRoomsNotice(null);
     try {
-      await closeAdminRoom(roomCode);
+      const res = await closeAdminRoom(roomCode);
       setConfirmCloseCode(null);
+      if (!res.roomReached) {
+        setRoomsNotice(
+          'Removed from the list. The room itself will expire on its own.',
+        );
+      }
       await loadRooms();
     } catch (err) {
       setRoomsError(
@@ -92,6 +101,31 @@ export function AdminModal({
       );
     } finally {
       setClosingCode(null);
+    }
+  };
+
+  const handleCleanupStale = async () => {
+    if (demoRooms) {
+      setRoomsNotice('No stale rooms older than 1 hour.');
+      return;
+    }
+    setCleaningStale(true);
+    setRoomsError(null);
+    setRoomsNotice(null);
+    try {
+      const res = await cleanupStaleAdminRooms();
+      setRoomsNotice(
+        res.closedCount === 0
+          ? 'No stale empty rooms older than 1 hour.'
+          : `Removed ${res.closedCount} stale room${res.closedCount === 1 ? '' : 's'} from the list.`,
+      );
+      await loadRooms();
+    } catch (err) {
+      setRoomsError(
+        err instanceof ApiError ? err.message : 'Could not clean up stale rooms.',
+      );
+    } finally {
+      setCleaningStale(false);
     }
   };
 
@@ -164,11 +198,29 @@ export function AdminModal({
 
           {/* Open Rooms Section */}
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-bold uppercase tracking-widest text-gold-bright">
                 Open Rooms ({rooms.length})
               </h3>
+              <button
+                type="button"
+                data-testid="cleanup-stale-rooms-btn"
+                disabled={cleaningStale}
+                onClick={() => void handleCleanupStale()}
+                className="btn-tab px-2.5 py-1 text-xs"
+              >
+                {cleaningStale ? 'Removing…' : 'Remove stale rooms'}
+              </button>
             </div>
+
+            {roomsNotice && (
+              <div
+                data-testid="admin-rooms-notice"
+                className="rounded-xl border border-gold-seal/65 bg-gold-seal/15 px-3.5 py-2.5 text-xs text-moon-cream"
+              >
+                {roomsNotice}
+              </div>
+            )}
 
             {roomsError && (
               <div className="rounded-xl border border-seal-crimson/70 bg-seal-crimson/25 px-3.5 py-2.5 text-xs text-moon-cream">
@@ -203,6 +255,14 @@ export function AdminModal({
                           <span className="rounded border border-gold-seal/60 bg-night-deep/80 px-2.5 py-0.5 font-mono text-sm font-extrabold tracking-[0.2em] text-gold-bright">
                             {room.roomCode}
                           </span>
+                          {room.isTestTable && (
+                            <span
+                              data-testid={`admin-room-test-tag-${room.roomCode}`}
+                              className="rounded border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-wider text-amber-200"
+                            >
+                              Test
+                            </span>
+                          )}
                           <span className="rounded-lg border border-night-rim/60 bg-night-deep/65 px-2 py-0.5 text-xs font-semibold text-moon-cream">
                             {stageLabel}
                           </span>

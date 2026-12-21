@@ -5,8 +5,13 @@ import type {
   GameAction,
   PlayerGameView,
   ServerMessage,
+  TestTableMeta,
   WaitingGuestInfo,
 } from '@notn/shared';
+import {
+  formatDailyLimitMessage,
+  ROOMS_UNAVAILABLE_MESSAGE,
+} from '../lib/limit-message.js';
 import { getOrCreateSessionToken } from '../lib/session.js';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
@@ -26,11 +31,29 @@ export interface UseGameRoomResult {
   roomClosedReason: string | null;
   alreadyInRoomCode: string | null;
   alreadyInRoomMessage: string | null;
+  connectionError: string | null;
+  connectionErrorCode: string | null;
+  testMeta: TestTableMeta | null;
   secondsLeft: number | null;
   sendAction: (action: GameAction) => boolean;
+  sendTestMessage: (
+    msg: Extract<
+      ClientMessage,
+      {
+        type:
+          | 'TEST_ADD_BOT'
+          | 'TEST_REMOVE_BOT'
+          | 'TEST_SET_SEAT'
+          | 'TEST_SET_BOT_MODE'
+          | 'TEST_STEP_BOTS'
+          | 'TEST_RUN_TO_NEXT_ROUND';
+      }
+    >,
+  ) => void;
   claimSeatWithRejoinCode: (code: string) => void;
   reassignSeat: (targetPlayerId: string, targetConnectionId: string) => void;
   reclaimHere: () => void;
+  retryConnection: () => void;
   clearError: () => void;
 }
 
@@ -62,11 +85,16 @@ export function useGameRoom(
   const [roomClosedReason, setRoomClosedReason] = useState<string | null>(null);
   const [alreadyInRoomCode, setAlreadyInRoomCode] = useState<string | null>(null);
   const [alreadyInRoomMessage, setAlreadyInRoomMessage] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionErrorCode, setConnectionErrorCode] = useState<string | null>(null);
+  const [testMeta, setTestMeta] = useState<TestTableMeta | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const socketRef = useRef<PartySocket | null>(null);
   const latestViewRef = useRef<PlayerGameView | null>(null);
+  const latestPlayerIdRef = useRef<string | null>(null);
+  const testMessagesRef = useRef<ServerMessage[]>([]);
   const submittingStepIdRef = useRef<string | null>(null);
   const nameRef = useRef(playerName);
   nameRef.current = playerName;
@@ -97,6 +125,11 @@ export function useGameRoom(
       setRoomClosedReason(null);
       setAlreadyInRoomCode(null);
       setAlreadyInRoomMessage(null);
+      setConnectionError(null);
+      setConnectionErrorCode(null);
+      setTestMeta(null);
+      testMessagesRef.current = [];
+      latestPlayerIdRef.current = null;
       return;
     }
 
@@ -110,6 +143,11 @@ export function useGameRoom(
     setRoomClosedReason(null);
     setAlreadyInRoomCode(null);
     setAlreadyInRoomMessage(null);
+    setConnectionError(null);
+    setConnectionErrorCode(null);
+    setTestMeta(null);
+    testMessagesRef.current = [];
+    latestPlayerIdRef.current = null;
 
     const socket = new PartySocket({
       host: window.location.host,
@@ -127,6 +165,8 @@ export function useGameRoom(
     const HIDDEN_DISCONNECT_MS = 5 * 60 * 1_000;
     let terminalClosed = false;
     let closedDueToHidden = false;
+    let openedOnce = false;
+    let probedFailure = false;
     let hiddenTimer: number | null = null;
 
     const clearHiddenTimer = () => {
@@ -168,23 +208,69 @@ export function useGameRoom(
     };
 
     socket.addEventListener('open', () => {
+      openedOnce = true;
       setStatus('connected');
+      setConnectionError(null);
+      setConnectionErrorCode(null);
       setSubmitting(null);
       sendHello();
+    });
+
+    const probeConnectFailure = () => {
+      if (openedOnce || terminalClosed || probedFailure) return;
+      probedFailure = true;
+      fetch(`/parties/game-room/${encodeURIComponent(roomCode.toUpperCase())}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      })
+        .then(async (res) => {
+          if (res.status === 503) {
+            let body: { code?: string } = {};
+            try {
+              body = (await res.json()) as { code?: string };
+            } catch {
+              // ignore non-json
+            }
+            closeTerminally();
+            if (body.code === 'DAILY_LIMIT') {
+              setConnectionErrorCode('DAILY_LIMIT');
+              setConnectionError(formatDailyLimitMessage());
+            } else {
+              setConnectionErrorCode('ROOMS_UNAVAILABLE');
+              setConnectionError(ROOMS_UNAVAILABLE_MESSAGE);
+            }
+          }
+        })
+        .catch(() => {
+          // Network offline — let PartySocket backoff handle it
+        });
+    };
+
+    socket.addEventListener('error', () => {
+      probeConnectFailure();
     });
 
     socket.addEventListener('close', () => {
       setStatus('disconnected');
       setSubmitting(null);
+      probeConnectFailure();
     });
 
     socket.addEventListener('message', (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as ServerMessage;
+        testMessagesRef.current = [...testMessagesRef.current.slice(-49), msg];
         if (msg.type === 'WELCOME') {
+          latestPlayerIdRef.current = msg.playerId;
           setPlayerId(msg.playerId);
           setRejoinCode(msg.rejoinCode);
           pendingRejoinCodeRef.current = null;
+        } else if (msg.type === 'TEST_META') {
+          setTestMeta(msg.meta);
+          if (msg.meta.actingAsPlayerId) {
+            latestPlayerIdRef.current = msg.meta.actingAsPlayerId;
+            setPlayerId(msg.meta.actingAsPlayerId);
+          }
         } else if (msg.type === 'STATE') {
           const prevStepId = latestViewRef.current?.stepId ?? null;
           latestViewRef.current = msg.view;
@@ -209,7 +295,11 @@ export function useGameRoom(
           } else {
             setError(msg.message);
             setErrorCode(msg.code);
-            if (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_EXPIRED') {
+            if (
+              msg.code === 'ROOM_NOT_FOUND' ||
+              msg.code === 'ROOM_EXPIRED' ||
+              msg.code === 'TEST_TABLE_PRIVATE'
+            ) {
               closeTerminally();
             }
           }
@@ -352,8 +442,65 @@ export function useGameRoom(
     [],
   );
 
+  // Expose read-only window.__notnTest ONLY in admin test tables (strictly undefined in normal rooms)
+  useEffect(() => {
+    const win = window as unknown as {
+      __notnTest?: {
+        readonly view: PlayerGameView | null;
+        readonly playerId: string | null;
+        readonly room: string | null;
+        readonly testMeta: TestTableMeta | null;
+        readonly messages: readonly ServerMessage[];
+      };
+    };
+    if (testMeta?.enabled && roomCode) {
+      win.__notnTest = Object.freeze({
+        view,
+        playerId,
+        room: roomCode.toUpperCase(),
+        testMeta,
+        messages: Object.freeze([...testMessagesRef.current]),
+      });
+    } else if ('__notnTest' in win) {
+      delete win.__notnTest;
+    }
+    return () => {
+      if ('__notnTest' in win) {
+        delete win.__notnTest;
+      }
+    };
+  }, [testMeta, view, playerId, roomCode]);
+
+  const sendTestMessage = useCallback(
+    (
+      msg: Extract<
+        ClientMessage,
+        {
+          type:
+            | 'TEST_ADD_BOT'
+            | 'TEST_REMOVE_BOT'
+            | 'TEST_SET_SEAT'
+            | 'TEST_SET_BOT_MODE'
+            | 'TEST_STEP_BOTS'
+            | 'TEST_RUN_TO_NEXT_ROUND';
+        }
+      >,
+    ) => {
+      const sock = socketRef.current;
+      if (!sock || sock.readyState !== WebSocket.OPEN) return;
+      sock.send(JSON.stringify(msg));
+    },
+    [],
+  );
+
   const reclaimHere = useCallback(() => {
     setReplacedReason(null);
+    setReconnectNonce((n) => n + 1);
+  }, []);
+
+  const retryConnection = useCallback(() => {
+    setConnectionError(null);
+    setConnectionErrorCode(null);
     setReconnectNonce((n) => n + 1);
   }, []);
 
@@ -379,11 +526,16 @@ export function useGameRoom(
     roomClosedReason,
     alreadyInRoomCode,
     alreadyInRoomMessage,
+    connectionError,
+    connectionErrorCode,
+    testMeta,
     secondsLeft,
     sendAction,
+    sendTestMessage,
     claimSeatWithRejoinCode,
     reassignSeat,
     reclaimHere,
+    retryConnection,
     clearError,
   };
 }

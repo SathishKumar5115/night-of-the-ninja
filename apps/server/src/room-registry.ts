@@ -22,6 +22,8 @@ export interface RoomRegistrySnapshot {
   players: AdminRoomPlayerInfo[];
   lastActivityAt: number;
   members: RoomRegistryMember[];
+  /** True for admin-only test tables (tagged in admin list; never locks member active room) */
+  isTestTable?: boolean;
 }
 
 interface ActiveRoomRow {
@@ -61,25 +63,77 @@ export class RoomRegistryService {
     return keys;
   }
 
-  async createRoom(roomCode: string): Promise<void> {
+  async createRoom(roomCode: string, opts?: { isTestTable?: boolean }): Promise<void> {
     const code = roomCode.toUpperCase();
     const nowMs = this.now();
+    const playersJson = opts?.isTestTable
+      ? JSON.stringify({ isTestTable: true, players: [] })
+      : '[]';
     await this.db
       .prepare(
         `INSERT INTO active_rooms (
            room_code, status, phase, round_number, players_json, player_count, created_at, last_activity_at
          )
-         VALUES (?, 'LOBBY', 'LOBBY', 0, '[]', 0, ?, ?)
+         VALUES (?, 'LOBBY', 'LOBBY', 0, ?, 0, ?, ?)
          ON CONFLICT(room_code) DO UPDATE SET
            status = 'LOBBY',
            phase = 'LOBBY',
            round_number = 0,
-           players_json = '[]',
+           players_json = excluded.players_json,
            player_count = 0,
            last_activity_at = excluded.last_activity_at`,
       )
-      .bind(code, nowMs, nowMs)
+      .bind(code, playersJson, nowMs, nowMs)
       .run();
+  }
+
+  async deleteRoomRow(roomCode: string): Promise<void> {
+    const code = roomCode.toUpperCase();
+    await this.db
+      .prepare('DELETE FROM active_room_members WHERE room_code = ?')
+      .bind(code)
+      .run();
+    await this.db
+      .prepare('DELETE FROM active_rooms WHERE room_code = ?')
+      .bind(code)
+      .run();
+  }
+
+  /**
+   * Marks CLOSED every open registry row with 0 players and no activity for > maxAgeMs (default 1 hour).
+   * Strictly D1-only — never calls any Durable Object.
+   */
+  async cleanupStaleRooms(maxAgeMs = 60 * 60 * 1000): Promise<{ closedCount: number; roomCodes: string[] }> {
+    const cutoff = this.now() - maxAgeMs;
+    const stale = await this.db
+      .prepare(
+        `SELECT room_code
+         FROM active_rooms
+         WHERE status IN ('LOBBY', 'IN_PROGRESS', 'GAME_OVER')
+           AND player_count = 0
+           AND last_activity_at < ?`,
+      )
+      .bind(cutoff)
+      .all<{ room_code: string }>();
+
+    const roomCodes = (stale.results ?? []).map((r) => r.room_code);
+    if (roomCodes.length === 0) {
+      return { closedCount: 0, roomCodes: [] };
+    }
+
+    const nowMs = this.now();
+    for (const code of roomCodes) {
+      await this.db
+        .prepare(`UPDATE active_rooms SET status = 'CLOSED', last_activity_at = ? WHERE room_code = ?`)
+        .bind(nowMs, code)
+        .run();
+      await this.db
+        .prepare('DELETE FROM active_room_members WHERE room_code = ?')
+        .bind(code)
+        .run();
+    }
+
+    return { closedCount: roomCodes.length, roomCodes };
   }
 
   async getRoomStatus(roomCode: string): Promise<RoomStatusResponse> {
@@ -150,6 +204,10 @@ export class RoomRegistryService {
       isHost: Boolean(p.isHost),
     }));
 
+    const playersJson = snapshot.isTestTable
+      ? JSON.stringify({ isTestTable: true, players: publicPlayers })
+      : JSON.stringify(publicPlayers);
+
     await this.db
       .prepare(
         `INSERT INTO active_rooms (
@@ -169,20 +227,24 @@ export class RoomRegistryService {
         snapshot.status,
         snapshot.phase,
         snapshot.roundNumber,
-        JSON.stringify(publicPlayers),
+        playersJson,
         publicPlayers.length,
         nowMs,
         nowMs,
       )
       .run();
 
-    // Refresh member locks for this room; release immediately on GAME_OVER, CLOSED, or EXPIRED
+    // Refresh member locks for this room; release immediately on GAME_OVER, CLOSED, or EXPIRED.
+    // Test tables never count toward "one active room per account/browser".
     await this.db
       .prepare('DELETE FROM active_room_members WHERE room_code = ?')
       .bind(code)
       .run();
 
-    if (snapshot.status === 'LOBBY' || snapshot.status === 'IN_PROGRESS') {
+    if (
+      !snapshot.isTestTable &&
+      (snapshot.status === 'LOBBY' || snapshot.status === 'IN_PROGRESS')
+    ) {
       for (const m of snapshot.members) {
         const keys = await this.memberKeys({
           accountId: m.accountId,
@@ -240,17 +302,22 @@ export class RoomRegistryService {
 
     return (result.results ?? []).map((row) => {
       let players: AdminRoomPlayerInfo[] = [];
+      let isTestTable = false;
       try {
         const parsed = JSON.parse(row.players_json) as unknown;
-        if (Array.isArray(parsed)) {
-          players = parsed
-            .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
-            .map((p) => ({
-              name: String(p.name ?? ''),
-              connected: Boolean(p.connected),
-              isHost: Boolean(p.isHost),
-            }));
-        }
+        const rawList = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object' && Array.isArray((parsed as { players?: unknown }).players)
+            ? ((isTestTable = Boolean((parsed as { isTestTable?: unknown }).isTestTable)),
+              (parsed as { players: unknown[] }).players)
+            : [];
+        players = rawList
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => ({
+            name: String(p.name ?? ''),
+            connected: Boolean(p.connected),
+            isHost: Boolean(p.isHost),
+          }));
       } catch {
         players = [];
       }
@@ -264,6 +331,7 @@ export class RoomRegistryService {
         players,
         createdAt: row.created_at,
         lastActivityAt: row.last_activity_at,
+        ...(isTestTable ? { isTestTable: true } : {}),
       };
     });
   }

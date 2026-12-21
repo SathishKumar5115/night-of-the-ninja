@@ -22,6 +22,11 @@ export default defineConfig({
       testMatch: /edge-cases\.spec\.ts/,
       dependencies: ['stale-step'],
     },
+    {
+      name: 'test-table',
+      testMatch: /test-table\.spec\.ts/,
+      dependencies: ['edge-cases'],
+    },
   ],
   use: {
     baseURL: 'http://127.0.0.1:5179',

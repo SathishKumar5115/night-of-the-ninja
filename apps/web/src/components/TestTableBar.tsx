@@ -1,0 +1,243 @@
+import { useEffect, useState } from 'react';
+import type { ClientMessage, TestTableMeta } from '@notn/shared';
+
+type TestMsg = Extract<
+  ClientMessage,
+  {
+    type:
+      | 'TEST_ADD_BOT'
+      | 'TEST_REMOVE_BOT'
+      | 'TEST_SET_SEAT'
+      | 'TEST_SET_BOT_MODE'
+      | 'TEST_STEP_BOTS'
+      | 'TEST_RUN_TO_NEXT_ROUND';
+  }
+>;
+
+const DEVICE_PREVIEW_PRESETS = [
+  { id: '360x740', label: '360×740', width: 360, height: 740 },
+  { id: '390x844', label: '390×844', width: 390, height: 844 },
+  { id: '768x1024', label: '768×1024', width: 768, height: 1024 },
+  { id: '1366x768', label: '1366×768', width: 1366, height: 768 },
+] as const;
+
+interface TestTableBarProps {
+  roomCode: string;
+  testMeta: TestTableMeta;
+  isPreviewFrame?: boolean;
+  onSendTestMessage: (msg: TestMsg) => void;
+}
+
+export function TestTableBar({
+  roomCode,
+  testMeta,
+  isPreviewFrame = false,
+  onSendTestMessage,
+}: TestTableBarProps) {
+  const [followAction, setFollowAction] = useState(true);
+  const [previewPreset, setPreviewPreset] = useState<
+    (typeof DEVICE_PREVIEW_PRESETS)[number] | null
+  >(null);
+
+  // Follow the action: automatically switch to the next seat the game is waiting on
+  useEffect(() => {
+    if (!followAction) return;
+    const currentSeat = testMeta.seats.find(
+      (s) => s.playerId === testMeta.actingAsPlayerId,
+    );
+    if (currentSeat?.waitingForAction) return;
+    const nextWaiting = testMeta.seats.find((s) => s.waitingForAction);
+    if (nextWaiting && nextWaiting.playerId !== testMeta.actingAsPlayerId) {
+      onSendTestMessage({ type: 'TEST_SET_SEAT', playerId: nextWaiting.playerId });
+    }
+  }, [followAction, testMeta.seats, testMeta.actingAsPlayerId, onSendTestMessage]);
+
+  const previewUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?room=${encodeURIComponent(roomCode)}&preview=1`
+      : `/?room=${encodeURIComponent(roomCode)}&preview=1`;
+
+  return (
+    <>
+      <div
+        data-testid="test-table-bar"
+        className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-gold-seal/65 bg-night-deep/95 px-2.5 py-1.5 text-[0.68rem] text-moon-cream shadow-md"
+      >
+        {/* Seat switcher + per-bot Auto/Manual toggle */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+          <span className="mr-1 rounded border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 text-[0.6rem] font-extrabold uppercase tracking-wider text-amber-200">
+            Test Table
+          </span>
+
+          {testMeta.seats.map((seat) => {
+            const isActive = seat.playerId === testMeta.actingAsPlayerId;
+            return (
+              <div
+                key={seat.playerId}
+                className={`inline-flex items-center overflow-hidden rounded-lg border ${
+                  isActive
+                    ? 'border-gold-bright bg-gold-seal/25 ring-1 ring-gold-seal'
+                    : 'border-night-rim/65 bg-night-indigo/90'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid={`test-seat-btn-${seat.playerId}`}
+                  onClick={() =>
+                    onSendTestMessage({
+                      type: 'TEST_SET_SEAT',
+                      playerId: seat.playerId,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-moon-cream transition hover:bg-night-mist/60"
+                >
+                  {seat.waitingForAction && (
+                    <span
+                      data-testid={`test-seat-waiting-${seat.playerId}`}
+                      title="Waiting for action"
+                      className="h-2 w-2 rounded-full bg-gold-bright shadow-[0_0_6px_var(--color-gold-bright)]"
+                    />
+                  )}
+                  <span className="font-mono text-[0.6rem] text-moon-dim">
+                    #{seat.seat + 1}
+                  </span>
+                  <span className="max-w-[5.5rem] truncate">{seat.name}</span>
+                </button>
+
+                {seat.isBot && (
+                  <button
+                    type="button"
+                    data-testid={`test-bot-mode-${seat.playerId}`}
+                    title={`Bot mode: ${seat.botMode}. Click to switch to ${
+                      seat.botMode === 'AUTO' ? 'MANUAL' : 'AUTO'
+                    }.`}
+                    onClick={() =>
+                      onSendTestMessage({
+                        type: 'TEST_SET_BOT_MODE',
+                        playerId: seat.playerId,
+                        mode: seat.botMode === 'AUTO' ? 'MANUAL' : 'AUTO',
+                      })
+                    }
+                    className={`border-l border-night-rim/55 px-1.5 py-1 text-[0.58rem] font-extrabold uppercase tracking-wider transition ${
+                      seat.botMode === 'MANUAL'
+                        ? 'bg-seal-crimson/45 text-rose-100 hover:bg-seal-crimson/65'
+                        : 'bg-night-slate/85 text-emerald-200 hover:bg-night-mist'
+                    }`}
+                  >
+                    {seat.botMode === 'AUTO' ? 'Auto' : 'Manual'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Follow, Step, Run to next round, and Device preview buttons */}
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="test-follow-toggle"
+            aria-pressed={followAction}
+            onClick={() => setFollowAction((v) => !v)}
+            className={`px-2 py-1 text-[0.64rem] ${
+              followAction ? 'btn-seal' : 'btn-tab'
+            }`}
+          >
+            Follow: {followAction ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            data-testid="test-step-btn"
+            onClick={() => onSendTestMessage({ type: 'TEST_STEP_BOTS' })}
+            className="btn-tab btn-tab-gold px-2 py-1 text-[0.64rem]"
+          >
+            Step
+          </button>
+
+          <button
+            type="button"
+            data-testid="test-next-round-btn"
+            onClick={() => onSendTestMessage({ type: 'TEST_RUN_TO_NEXT_ROUND' })}
+            className="btn-tab px-2 py-1 text-[0.64rem]"
+          >
+            Next Round
+          </button>
+
+          {!isPreviewFrame && (
+            <div className="ml-1 hidden items-center gap-1 border-l border-night-rim/50 pl-1.5 sm:flex">
+              {DEVICE_PREVIEW_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`test-preview-${preset.id}`}
+                  onClick={() => setPreviewPreset(preset)}
+                  className="btn-tab px-1.5 py-1 font-mono text-[0.6rem]"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Centered Device Preview iframe overlay */}
+      {previewPreset && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Device preview ${previewPreset.label}`}
+          data-testid="device-preview-modal"
+          onClick={() => setPreviewPreset(null)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-night-deep/90 p-3 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-full max-w-full flex-col items-center gap-2"
+          >
+            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-gold-seal/65 bg-night-indigo px-3 py-1.5 text-xs">
+              <span className="font-mono font-bold text-gold-bright">
+                Device Preview · {previewPreset.label} ({roomCode})
+              </span>
+              <div className="flex items-center gap-1.5">
+                {DEVICE_PREVIEW_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setPreviewPreset(p)}
+                    className={`px-2 py-0.5 font-mono text-[0.65rem] ${
+                      p.id === previewPreset.id ? 'btn-seal' : 'btn-tab'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-testid="close-device-preview-btn"
+                  onClick={() => setPreviewPreset(null)}
+                  className="btn-seal-crimson px-2.5 py-0.5 text-xs"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-[86dvh] max-w-[96vw] overflow-auto rounded-2xl border-2 border-gold-seal/70 bg-night-deep shadow-2xl">
+              <iframe
+                title={`Night of the Ninja ${previewPreset.label} preview`}
+                src={previewUrl}
+                style={{
+                  width: `${previewPreset.width}px`,
+                  height: `${previewPreset.height}px`,
+                }}
+                className="block border-0"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

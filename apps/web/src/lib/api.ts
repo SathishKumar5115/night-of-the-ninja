@@ -56,13 +56,27 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export async function fetchCurrentUser(): Promise<AuthUser | null> {
+export async function fetchAuthSession(): Promise<{
+  user: AuthUser | null;
+  testControlsEnabled: boolean;
+}> {
   try {
-    const data = await requestJson<{ user: AuthUser | null }>('/api/auth/me');
-    return data.user;
+    const data = await requestJson<{
+      user: AuthUser | null;
+      testControlsEnabled?: boolean;
+    }>('/api/auth/me');
+    return {
+      user: data.user,
+      testControlsEnabled: Boolean(data.testControlsEnabled),
+    };
   } catch {
-    return null;
+    return { user: null, testControlsEnabled: false };
   }
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const session = await fetchAuthSession();
+  return session.user;
 }
 
 export async function signupAccount(
@@ -151,10 +165,16 @@ export async function fetchRoomStatus(
   );
 }
 
-export async function createRoomOnServer(sessionToken: string): Promise<string> {
+export async function createRoomOnServer(
+  sessionToken: string,
+  options?: { testTable?: boolean },
+): Promise<string> {
   const data = await requestJson<{ roomCode: string }>('/api/rooms', {
     method: 'POST',
     headers: { 'X-Session-Token': sessionToken },
+    ...(options?.testTable
+      ? { body: JSON.stringify({ testTable: true }) }
+      : {}),
   });
   return data.roomCode;
 }
@@ -164,9 +184,30 @@ export async function fetchAdminRooms(): Promise<AdminRoomInfo[]> {
   return data.rooms;
 }
 
-export async function closeAdminRoom(roomCode: string): Promise<void> {
-  await requestJson<{ ok: boolean }>(
-    `/api/admin/rooms/${encodeURIComponent(roomCode)}/close`,
+export async function closeAdminRoom(
+  roomCode: string,
+): Promise<{ ok: boolean; roomCode: string; roomReached: boolean }> {
+  const data = await requestJson<{
+    ok: boolean;
+    roomCode: string;
+    roomReached?: boolean;
+  }>(`/api/admin/rooms/${encodeURIComponent(roomCode)}/close`, {
+    method: 'POST',
+  });
+  return {
+    ok: data.ok,
+    roomCode: data.roomCode,
+    roomReached: data.roomReached !== false,
+  };
+}
+
+export async function cleanupStaleAdminRooms(): Promise<{
+  ok: boolean;
+  closedCount: number;
+  roomCodes: string[];
+}> {
+  return requestJson<{ ok: boolean; closedCount: number; roomCodes: string[] }>(
+    '/api/admin/rooms/cleanup-stale',
     { method: 'POST' },
   );
 }

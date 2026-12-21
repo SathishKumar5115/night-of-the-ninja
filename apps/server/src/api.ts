@@ -8,13 +8,33 @@ import {
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from './room-code.js';
 import { RoomRegistryService } from './room-registry.js';
 
+export interface InitRoomOptions {
+  testTable?: boolean;
+  ownerAccountId?: string | null;
+  ownerSessionToken?: string | null;
+}
+
 export interface ApiEnv {
   DB?: D1LikeDatabase;
   ADMIN_USERNAME?: string;
+  /** Local dev only: enables admin test table creation without signing into ADMIN_USERNAME */
+  ENABLE_TEST_CONTROLS?: string;
+  /** Local dev only: simulates Cloudflare's daily Durable Object free-tier cap */
+  SIMULATE_DO_LIMIT?: string;
   /** Optional Durable Object hook to initialize a newly created room */
-  onInitRoom?: (roomCode: string) => Promise<void>;
+  onInitRoom?: (roomCode: string, options?: InitRoomOptions) => Promise<void>;
   /** Optional Durable Object hook to forcibly close a room (admin action) */
   onCloseRoom?: (roomCode: string, reason?: string) => Promise<void>;
+}
+
+export function isDailyLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    /exceeded allowed volume/i.test(msg) ||
+    /durable objects? free tier/i.test(msg) ||
+    /daily.*limit/i.test(msg) ||
+    /\b10429\b/.test(msg)
+  );
 }
 
 function getClientIp(request: Request): string {
@@ -135,12 +155,40 @@ export async function handleApiRequest(
     });
   }
 
-  // POST /api/rooms -> create a new room (enforces one active room per account/browser)
+  // POST /api/rooms -> create a new room (enforces one active room per account/browser for normal rooms)
   if (path === '/api/rooms' && request.method === 'POST') {
-    if (registry) {
-      const authToken = getSessionTokenFromRequest(request);
-      const user = accounts ? await accounts.getSessionUser(authToken) : null;
-      const browserToken = getBrowserSessionHeader(request);
+    let wantTestTable = false;
+    const contentType = request.headers.get('Content-Type') ?? '';
+    if (contentType.includes('application/json')) {
+      const parsedBody = await parseJsonBody(request);
+      if (
+        parsedBody.ok &&
+        parsedBody.data &&
+        typeof parsedBody.data === 'object' &&
+        (parsedBody.data as { testTable?: unknown }).testTable === true
+      ) {
+        wantTestTable = true;
+      }
+    }
+
+    const authToken = getSessionTokenFromRequest(request);
+    const user = accounts ? await accounts.getSessionUser(authToken) : null;
+    const browserToken = getBrowserSessionHeader(request);
+    const localTestControls = env.ENABLE_TEST_CONTROLS === '1';
+
+    if (wantTestTable) {
+      if (!user?.isAdmin && !localTestControls) {
+        return jsonResponse(
+          {
+            code: 'TEST_TABLE_ADMIN_ONLY',
+            error: 'Only administrators can create a test table.',
+          },
+          403,
+        );
+      }
+    }
+
+    if (!wantTestTable && registry) {
       const activeRoomCode = await registry.findActiveRoomForMember({
         accountId: user?.id ?? null,
         sessionToken: browserToken,
@@ -171,14 +219,58 @@ export async function handleApiRequest(
         }
         roomCode = generateRoomCode();
       }
-      await registry.createRoom(roomCode);
+    }
+
+    // Call the Durable Object FIRST so a failed DO init never leaves an orphaned row in D1
+    if (env.SIMULATE_DO_LIMIT === '1') {
+      return jsonResponse(
+        {
+          code: 'DAILY_LIMIT',
+          error: "Today's free game-room limit is used up.",
+        },
+        503,
+      );
     }
 
     if (env.onInitRoom) {
-      await env.onInitRoom(roomCode);
+      try {
+        await env.onInitRoom(roomCode, {
+          testTable: wantTestTable,
+          ownerAccountId: user?.id ?? null,
+          ownerSessionToken: browserToken,
+        });
+      } catch (err) {
+        if (registry) {
+          try {
+            await registry.deleteRoomRow(roomCode);
+          } catch {
+            // Best-effort cleanup if DO partially synced before throwing
+          }
+        }
+        if (isDailyLimitError(err)) {
+          return jsonResponse(
+            {
+              code: 'DAILY_LIMIT',
+              error: "Today's free game-room limit is used up.",
+            },
+            503,
+          );
+        }
+        return jsonResponse(
+          {
+            code: 'ROOMS_UNAVAILABLE',
+            error: "Couldn't open a room right now. Try again in a minute.",
+          },
+          503,
+        );
+      }
     }
 
-    return jsonResponse({ roomCode }, 201);
+    if (registry) {
+      await registry.createRoom(roomCode, { isTestTable: wantTestTable });
+    }
+
+    return jsonResponse({ roomCode, testTable: wantTestTable }, 201);
   }
 
   if (!accounts || !registry) {
@@ -251,7 +343,10 @@ export async function handleApiRequest(
   if (path === '/api/auth/me' && request.method === 'GET') {
     const token = getSessionTokenFromRequest(request);
     const user = await accounts.getSessionUser(token);
-    return jsonResponse({ user });
+    return jsonResponse({
+      user,
+      testControlsEnabled: env.ENABLE_TEST_CONTROLS === '1',
+    });
   }
 
   // PATCH /api/profile
@@ -322,18 +417,31 @@ export async function handleApiRequest(
       return jsonResponse({ rooms });
     }
 
-    // POST /api/admin/rooms/:code/close
+    // POST /api/admin/rooms/cleanup-stale (strictly D1-only; never calls any DO)
+    if (path === '/api/admin/rooms/cleanup-stale' && request.method === 'POST') {
+      const result = await registry.cleanupStaleRooms(60 * 60 * 1000);
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    // POST /api/admin/rooms/:code/close (always closes D1 row even if DO cannot be reached)
     const adminCloseMatch = /^\/api\/admin\/rooms\/([^/]+)\/close$/.exec(path);
     if (adminCloseMatch && request.method === 'POST') {
       const code = normalizeRoomCode(decodeURIComponent(adminCloseMatch[1]!));
       if (!isValidRoomCode(code)) {
         return jsonResponse({ code: 'INVALID_ROOM_CODE', error: 'Invalid room code.' }, 400);
       }
-      if (env.onCloseRoom) {
-        await env.onCloseRoom(code, 'This room was closed by an administrator.');
+      let roomReached = true;
+      if (env.SIMULATE_DO_LIMIT === '1') {
+        roomReached = false;
+      } else if (env.onCloseRoom) {
+        try {
+          await env.onCloseRoom(code, 'This room was closed by an administrator.');
+        } catch {
+          roomReached = false;
+        }
       }
       await registry.markRoomClosed(code);
-      return jsonResponse({ ok: true, roomCode: code });
+      return jsonResponse({ ok: true, roomCode: code, roomReached });
     }
 
     // POST /api/admin/reset-password

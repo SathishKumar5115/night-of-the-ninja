@@ -43,7 +43,7 @@ function WhatDoIDoButton({ onClick }: { onClick: () => void }) {
       type="button"
       data-testid="what-do-i-do-btn"
       onClick={onClick}
-      className="btn-tab btn-tab-gold min-h-[44px] border-gold-seal/80 px-3.5 py-2 text-xs font-bold text-gold-bright"
+      className="btn-tab btn-tab-gold min-h-[45px] border-gold-seal/80 px-3.5 py-2 text-xs font-bold text-gold-bright"
     >
       What do I do?
     </button>
@@ -86,6 +86,8 @@ export function CenterPrompt({
   onReturnHome,
 }: CenterPromptProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
+  const isShortViewport = useMediaQuery('(max-height: 819px)');
+  const promptCardSize = isShortViewport ? 'md' : isPhone ? 'lg' : 'md';
   const [houseCovered, setHouseCovered] = useState(false);
   const [selectedDeclareIds, setSelectedDeclareIds] = useState<string[]>([]);
   const [smTargetId, setSmTargetId] = useState<string | null>(null);
@@ -368,73 +370,80 @@ export function CenterPrompt({
     if (prompt.kind === 'HOUSE_VIEW') {
       return (
         <div
-          className={`paper-panel paper-deckled flex flex-col items-center gap-2.5 overflow-hidden rounded-2xl border p-3.5 text-center backdrop-blur-md ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border p-3 text-center backdrop-blur-md ${turnFrameClass}`}
         >
-          {isMyTurn && <YourTurnPill label="Inspect & Confirm" />}
-          <div className="relative">
-            <p className="text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
+          <div className="relative shrink-0">
+            {isMyTurn && <YourTurnPill label="Inspect & Confirm" />}
+            <p className="text-[0.68rem] font-bold uppercase tracking-widest text-gold-bright">
               Round {view.roundNumber} · Secret Allegiance
             </p>
-            <h2 className="font-brush text-xl text-moon-cream">
+            <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
               Inspect Your House Card
             </h2>
           </div>
 
-          {self ? (
-            <>
+          <div className="relative my-2 flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto">
+            {self ? (
               <HouseCardFrame
                 card={self.seenHouseCard}
                 covered={houseCovered}
                 coveredLabel="Tap to Reveal"
-                size="md"
+                size={isShortViewport ? 'sm' : 'md'}
                 onClick={() => {
                   soundManager.play('house-flip');
                   setHouseCovered((c) => !c);
                 }}
               />
-              <div className="relative flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  disabled={prompt.ready || isLocked}
-                  onClick={() =>
-                    dispatchAction(
-                      {
-                        type: 'READY_HOUSE_VIEW',
-                        playerId: playerId!,
-                        stepId,
-                      },
-                      'card-play',
-                    )
-                  }
-                  className="btn-seal min-h-[44px] px-6 py-2 text-sm"
-                >
-                  {prompt.ready
-                    ? 'Ready · Waiting for others…'
-                    : isLocked
-                      ? 'Confirming…'
-                      : 'Ready for Draft'}
-                </button>
-                <WhatDoIDoButton onClick={onOpenPhaseHelp} />
-              </div>
-            </>
-          ) : (
-            <p className="relative text-xs text-moon-muted">
-              Spectating · Players are viewing their secret House cards.
-            </p>
-          )}
-
-          {view.submissionProgress?.waitingOnPlayerIds &&
-            view.submissionProgress.waitingOnPlayerIds.length > 0 && (
-              <p
-                data-testid="waiting-on-names"
-                className="relative rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.68rem] text-moon-muted"
-              >
-                <span className="font-semibold text-gold-bright">Waiting on: </span>
-                {view.submissionProgress.waitingOnPlayerIds
-                  .map((id) => nameOf(view.players, id))
-                  .join(', ')}
+            ) : (
+              <p className="text-xs text-moon-muted">
+                Spectating · Players are viewing their secret House cards.
               </p>
             )}
+
+            {view.submissionProgress?.waitingOnPlayerIds &&
+              view.submissionProgress.waitingOnPlayerIds.length > 0 && (
+                <p
+                  data-testid="waiting-on-names"
+                  className="rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.66rem] text-moon-muted"
+                >
+                  <span className="font-semibold text-gold-bright">Waiting on: </span>
+                  {view.submissionProgress.waitingOnPlayerIds
+                    .map((id) => nameOf(view.players, id))
+                    .join(', ')}
+                </p>
+              )}
+          </div>
+
+          {self && (
+            <div
+              data-testid="prompt-action-footer"
+              className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-2"
+            >
+              <button
+                type="button"
+                data-testid="prompt-primary-btn"
+                disabled={prompt.ready || isLocked}
+                onClick={() =>
+                  dispatchAction(
+                    {
+                      type: 'READY_HOUSE_VIEW',
+                      playerId: playerId!,
+                      stepId,
+                    },
+                    'card-play',
+                  )
+                }
+                className="btn-seal min-h-[44px] px-5 py-2 text-sm"
+              >
+                {prompt.ready
+                  ? 'Ready · Waiting for others…'
+                  : isLocked
+                    ? 'Confirming…'
+                    : 'Ready for Draft'}
+              </button>
+              <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+            </div>
+          )}
         </div>
       );
     }
@@ -444,14 +453,14 @@ export function CenterPrompt({
       const pack = self?.draftPack ?? [];
       return (
         <div
-          className={`paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border p-4 text-center backdrop-blur-md ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border p-3 text-center backdrop-blur-md ${turnFrameClass}`}
         >
-          {isMyTurn && <YourTurnPill label={`Draft Pick ${prompt.pickNumber}/2`} />}
-          <div className="relative">
-            <p className="text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
+          <div className="relative shrink-0">
+            {isMyTurn && <YourTurnPill label={`Draft Pick ${prompt.pickNumber}/2`} />}
+            <p className="text-[0.68rem] font-bold uppercase tracking-widest text-gold-bright">
               Ninja Draft · Pick {prompt.pickNumber} of 2
             </p>
-            <h2 className="font-brush text-lg text-moon-cream">
+            <h2 className="font-brush text-base text-moon-cream sm:text-lg">
               {prompt.alreadyPicked
                 ? 'Card locked in — waiting for others…'
                 : prompt.pickNumber === 1
@@ -460,74 +469,78 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          {!prompt.alreadyPicked && self && pack.length > 0 && (
-            <motion.div
-              key={`draft-pack-${prompt.pickNumber}`}
-              initial={{ opacity: 0, x: 24 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.28, ease: 'easeOut' }}
-              data-testid="draft-card-row"
-              className={
-                isPhone
-                  ? 'relative -mx-2 flex snap-x snap-mandatory items-center gap-3 overflow-x-auto px-4 py-1'
-                  : 'relative flex flex-wrap items-center justify-center gap-2.5'
-              }
-            >
-              {pack.map((card) => (
-                <div
-                  key={card.id}
-                  className={isPhone ? 'snap-center shrink-0' : 'shrink-0'}
-                >
-                  <NinjaCardFrame
-                    card={card}
-                    size={isPhone ? 'lg' : 'md'}
-                    disabled={isLocked}
-                    onClick={() =>
-                      dispatchAction(
-                        {
-                          type: 'DRAFT_PICK',
-                          playerId: playerId!,
-                          cardId: card.id,
-                          stepId,
-                        },
-                        'card-deal',
-                      )
-                    }
-                    onExplain={onExplainCard}
-                  />
-                </div>
-              ))}
-            </motion.div>
-          )}
-
-          {isPhone && !prompt.alreadyPicked && pack.length > 1 && (
-            <p className="relative text-[0.65rem] text-moon-dim">
-              Swipe cards to read · Tap a card to keep it
-            </p>
-          )}
-
-          <div className="relative flex justify-center">
-            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
-          </div>
-
-          {self && self.hand.length > 0 && (
-            <p className="relative text-[0.7rem] text-moon-muted">
-              First keep pinned in your hand tray below ({self.hand[0]!.name}).
-            </p>
-          )}
-
-          {view.submissionProgress?.waitingOnPlayerIds &&
-            view.submissionProgress.waitingOnPlayerIds.length > 0 && (
-              <p
-                data-testid="waiting-on-names"
-                className="relative rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.68rem] text-moon-muted"
+          <div className="relative my-1.5 min-h-0 flex-1 overflow-y-auto">
+            {!prompt.alreadyPicked && self && pack.length > 0 && (
+              <motion.div
+                key={`draft-pack-${prompt.pickNumber}`}
+                initial={{ opacity: 0, x: 24 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.28, ease: 'easeOut' }}
+                data-testid="draft-card-row"
+                className={
+                  isPhone
+                    ? 'flex snap-x snap-mandatory items-center gap-2.5 overflow-x-auto px-2 py-1'
+                    : 'flex flex-wrap items-center justify-center gap-2 py-0.5'
+                }
               >
-                <span className="font-semibold text-gold-bright">Waiting on: </span>
-                {view.submissionProgress.waitingOnPlayerIds
-                  .map((id) => nameOf(view.players, id))
-                  .join(', ')}
+                {pack.map((card) => (
+                  <div
+                    key={card.id}
+                    className={isPhone ? 'snap-center shrink-0' : 'shrink-0'}
+                  >
+                    <NinjaCardFrame
+                      card={card}
+                      size={promptCardSize}
+                      disabled={isLocked}
+                      onClick={() =>
+                        dispatchAction(
+                          {
+                            type: 'DRAFT_PICK',
+                            playerId: playerId!,
+                            cardId: card.id,
+                            stepId,
+                          },
+                          'card-deal',
+                        )
+                      }
+                      onExplain={onExplainCard}
+                    />
+                  </div>
+                ))}
+              </motion.div>
+            )}
+
+            {self && self.hand.length > 0 && (
+              <p className="mt-1 text-[0.66rem] text-moon-muted">
+                First keep pinned in your hand tray below ({self.hand[0]!.name}).
               </p>
             )}
+
+            {view.submissionProgress?.waitingOnPlayerIds &&
+              view.submissionProgress.waitingOnPlayerIds.length > 0 && (
+                <p
+                  data-testid="waiting-on-names"
+                  className="mt-1.5 rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.64rem] text-moon-muted"
+                >
+                  <span className="font-semibold text-gold-bright">Waiting on: </span>
+                  {view.submissionProgress.waitingOnPlayerIds
+                    .map((id) => nameOf(view.players, id))
+                    .join(', ')}
+                </p>
+              )}
+          </div>
+
+          <div
+            data-testid="prompt-action-footer"
+            className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-1.5"
+          >
+            {isPhone && !prompt.alreadyPicked && pack.length > 1 && (
+              <span className="text-[0.64rem] font-medium text-moon-dim">
+                Swipe · Tap a card to keep
+              </span>
+            )}
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+          </div>
         </div>
       );
     }
@@ -571,58 +584,71 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled space-y-2 overflow-hidden rounded-2xl border-2 p-3 text-center backdrop-blur-md ${
+          className={`paper-panel paper-deckled flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border-2 text-center backdrop-blur-md ${
+            isShortViewport ? 'p-2' : 'p-3'
+          } ${
             style ? style.border : 'border-night-rim'
           } ${turnFrameClass}`}
         >
-          {isMyTurn && <YourTurnPill label="Your Turn · Play or Pass" />}
-          <div className="relative">
-            <p className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
-              {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5" />}
+          <div className="relative shrink-0">
+            {isMyTurn && (
+              <div className={isShortViewport ? 'mb-0.5 flex justify-center' : ''}>
+                <YourTurnPill label="Your Turn · Play or Pass" />
+              </div>
+            )}
+            <p className="inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-gold-bright">
+              {activeCat && <CategoryIcon category={activeCat} className="h-3 w-3" />}
               {phaseTitle(view.phase)} · Declare
             </p>
-            <h2 className="font-brush text-xl text-moon-cream">
-              {!prompt.canAct
-                ? 'Waiting for living players to declare…'
-                : prompt.alreadyDeclared
-                  ? 'Locked in — waiting for others…'
-                  : 'Play a card for this phase, or Pass?'}
-            </h2>
+            {(!isShortViewport || !prompt.canAct || prompt.alreadyDeclared) && (
+              <h2 className="font-brush text-base text-moon-cream sm:text-lg">
+                {!prompt.canAct
+                  ? 'Waiting for living players to declare…'
+                  : prompt.alreadyDeclared
+                    ? 'Locked in — waiting for others…'
+                    : 'Play a card for this phase, or Pass?'}
+              </h2>
+            )}
           </div>
 
           {prompt.canAct && !prompt.alreadyDeclared && (
             <>
-              {matchingCards.length > 0 ? (
-                <div
-                  data-testid="declare-card-row"
-                  className={
-                    isPhone
-                      ? 'relative -mx-2 flex snap-x snap-mandatory items-center justify-start gap-3 overflow-x-auto px-4 py-1'
-                      : 'relative flex flex-wrap justify-center gap-2.5'
-                  }
-                >
-                  {matchingCards.map((card) => (
-                    <div
-                      key={card.id}
-                      className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
-                    >
-                      <NinjaCardFrame
-                        card={card}
-                        size={isPhone ? 'lg' : 'md'}
-                        selected={selectedDeclareIds.includes(card.id)}
-                        onClick={() => toggleCard(card.id)}
-                        onExplain={onExplainCard}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="paper-sheet relative rounded-lg border border-night-rim/50 px-3 py-2 text-xs text-moon-muted">
-                  No matching card in hand. Tap Pass to keep timing hidden from the table.
-                </p>
-              )}
+              <div className="relative my-1.5 min-h-0 flex-1 overflow-y-auto">
+                {matchingCards.length > 0 ? (
+                  <div
+                    data-testid="declare-card-row"
+                    className={
+                      isPhone
+                        ? 'flex snap-x snap-mandatory items-center justify-start gap-2.5 overflow-x-auto px-2 py-1'
+                        : 'flex flex-wrap justify-center gap-2 py-0.5'
+                    }
+                  >
+                    {matchingCards.map((card) => (
+                      <div
+                        key={card.id}
+                        className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
+                      >
+                        <NinjaCardFrame
+                          card={card}
+                          size={promptCardSize}
+                          selected={selectedDeclareIds.includes(card.id)}
+                          onClick={() => toggleCard(card.id)}
+                          onExplain={onExplainCard}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="paper-sheet rounded-lg border border-night-rim/50 px-3 py-2 text-xs text-moon-muted">
+                    No matching card in hand. Tap Pass to keep timing hidden from the table.
+                  </p>
+                )}
+              </div>
 
-              <div className="relative flex flex-wrap items-center justify-center gap-2 pt-1">
+              <div
+                data-testid="prompt-action-footer"
+                className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-2"
+              >
                 {matchingCards.length > 0 && selectedDeclareIds.length > 0 && (
                   <button
                     type="button"
@@ -645,6 +671,7 @@ export function CenterPrompt({
                 )}
                 <button
                   type="button"
+                  data-testid="prompt-primary-btn"
                   disabled={isLocked}
                   onClick={() =>
                     dispatchAction(
@@ -739,17 +766,17 @@ export function CenterPrompt({
         prompt.playableReactionCardIds.includes(c.id),
       );
       return (
-        <div className="paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border-2 border-seal-crimson p-4 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md">
-          <YourTurnPill label="React Now!" />
-          <div className="relative">
-            <p className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-rose-200">
+        <div className="paper-panel paper-deckled flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border-2 border-seal-crimson p-3 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md">
+          <div className="relative shrink-0">
+            <YourTurnPill label="React Now!" />
+            <p className="inline-flex items-center gap-1.5 text-[0.68rem] font-bold uppercase tracking-widest text-rose-200">
               <CategoryIcon category="REACTION" className="h-3.5 w-3.5" />
               Under Attack!
             </p>
-            <h2 className="font-brush text-xl text-moon-cream">
+            <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
               {nameOf(view.players, prompt.attackerId)} chose to KILL you!
             </h2>
-            <p className="mt-0.5 text-xs text-moon-muted">
+            <p className="mt-0.5 text-[0.7rem] text-moon-muted">
               {reactCards.length > 0
                 ? 'Play one reaction card (Mirror Monk OR Martyr), or accept fate.'
                 : 'You have no reaction card. Tap Accept Fate to resolve.'}
@@ -757,43 +784,49 @@ export function CenterPrompt({
           </div>
 
           {reactCards.length > 0 && (
-            <div
-              className={
-                isPhone
-                  ? 'relative -mx-2 flex snap-x snap-mandatory items-center justify-start gap-3 overflow-x-auto px-4 py-1'
-                  : 'relative flex flex-wrap justify-center gap-2.5'
-              }
-            >
-              {reactCards.map((card) => (
-                <div
-                  key={card.id}
-                  className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
-                >
-                  <NinjaCardFrame
-                    card={card}
-                    size={isPhone ? 'lg' : 'md'}
-                    disabled={isLocked}
-                    onClick={() =>
-                      dispatchAction(
-                        {
-                          type: 'REACT_TO_KILL',
-                          playerId: playerId!,
-                          cardId: card.id,
-                          stepId,
-                        },
-                        'card-play',
-                      )
-                    }
-                    onExplain={onExplainCard}
-                  />
-                </div>
-              ))}
+            <div className="relative my-1.5 min-h-0 flex-1 overflow-y-auto">
+              <div
+                className={
+                  isPhone
+                    ? 'flex snap-x snap-mandatory items-center justify-start gap-2.5 overflow-x-auto px-2 py-1'
+                    : 'flex flex-wrap justify-center gap-2 py-0.5'
+                }
+              >
+                {reactCards.map((card) => (
+                  <div
+                    key={card.id}
+                    className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
+                  >
+                    <NinjaCardFrame
+                      card={card}
+                      size={promptCardSize}
+                      disabled={isLocked}
+                      onClick={() =>
+                        dispatchAction(
+                          {
+                            type: 'REACT_TO_KILL',
+                            playerId: playerId!,
+                            cardId: card.id,
+                            stepId,
+                          },
+                          'card-play',
+                        )
+                      }
+                      onExplain={onExplainCard}
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
-          <div className="relative flex flex-wrap items-center justify-center gap-2">
+          <div
+            data-testid="prompt-action-footer"
+            className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-1.5"
+          >
             <button
               type="button"
+              data-testid="prompt-primary-btn"
               disabled={isLocked}
               onClick={() =>
                 dispatchAction({
@@ -1406,6 +1439,7 @@ export function CenterPrompt({
       initial={{ opacity: 0, scale: 0.97 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.24, ease: 'easeOut' }}
+      className="flex min-h-0 max-h-full flex-col"
     >
       {renderContent()}
     </motion.div>

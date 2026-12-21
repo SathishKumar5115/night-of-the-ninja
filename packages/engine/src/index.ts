@@ -6,3 +6,4 @@ export * from './helpers.js';
 export * from './scoring.js';
 export * from './reducer.js';
 export * from './view.js';
+export * from './bot.js';

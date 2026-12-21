@@ -15,8 +15,8 @@ export type CardSize = 'sm' | 'md' | 'lg';
 
 const SIZE_CLASSES: Record<CardSize, string> = {
   sm: 'w-[5.5rem] sm:w-[6rem]',
-  md: 'w-[clamp(7rem,11vw,8.5rem)]',
-  lg: 'w-[clamp(9.75rem,44vw,11.5rem)] sm:w-[10.5rem]',
+  md: 'w-[clamp(6.75rem,10vw,8.25rem)]',
+  lg: 'w-[clamp(8.5rem,38vw,10.5rem)] sm:w-[10.25rem]',
 };
 
 const SIZE_ATTRS: Record<CardSize, string> = {

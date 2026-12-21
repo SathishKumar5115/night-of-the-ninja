@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import type { GameAction, NinjaCard, PlayerGameView, PublicLogEntry } from '@notn/shared';
+import type {
+  ClientMessage,
+  GameAction,
+  NinjaCard,
+  PlayerGameView,
+  PublicLogEntry,
+  TestTableMeta,
+} from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { useTurnAlerts } from '../hooks/useTurnAlerts.js';
 import { useWakeLock } from '../hooks/useWakeLock.js';
@@ -38,6 +45,7 @@ import {
 import { SeatNotesModal } from './SeatNotesModal.js';
 import { SeatTable } from './SeatTable.js';
 import { TableBackground } from './TableBackground.js';
+import { TestTableBar } from './TestTableBar.js';
 
 interface GameTableProps {
   view: PlayerGameView;
@@ -47,6 +55,22 @@ interface GameTableProps {
   actionPending?: boolean;
   error: string | null;
   muted: boolean;
+  testMeta?: TestTableMeta | null;
+  isPreviewFrame?: boolean;
+  onSendTestMessage?: (
+    msg: Extract<
+      ClientMessage,
+      {
+        type:
+          | 'TEST_ADD_BOT'
+          | 'TEST_REMOVE_BOT'
+          | 'TEST_SET_SEAT'
+          | 'TEST_SET_BOT_MODE'
+          | 'TEST_STEP_BOTS'
+          | 'TEST_RUN_TO_NEXT_ROUND';
+      }
+    >,
+  ) => void;
   onToggleMute: () => void;
   onAction: (action: GameAction) => boolean | void;
   onOpenGuidebook: () => void;
@@ -184,6 +208,9 @@ export function GameTable({
   actionPending = false,
   error,
   muted,
+  testMeta = null,
+  isPreviewFrame = false,
+  onSendTestMessage,
   onToggleMute,
   onAction,
   onOpenGuidebook,
@@ -421,6 +448,16 @@ export function GameTable({
   return (
     <div className="safe-shell relative flex h-[100dvh] flex-col overflow-hidden">
       <TableBackground mood={isDawnPhase(view.phase) ? 'dawn' : 'night'} />
+
+      {/* Admin Test Table Seat Switcher & Bot Controls (test tables ONLY) */}
+      {testMeta?.enabled && onSendTestMessage && (
+        <TestTableBar
+          roomCode={view.roomCode}
+          testMeta={testMeta}
+          isPreviewFrame={isPreviewFrame}
+          onSendTestMessage={onSendTestMessage}
+        />
+      )}
 
       {/* Top HUD Bar — single row on phones (< md) with Intel badge + "⋯" overflow menu */}
       <header
@@ -705,6 +742,7 @@ export function GameTable({
           players={view.players}
           selfId={playerId}
           hostId={view.hostId}
+          isMyTurn={myTurn}
           activeActorId={activeActorId}
           highlightedTargetIds={highlightedTargetIds}
           selectableTargetIds={selectableTargetIds}

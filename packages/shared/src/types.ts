@@ -84,6 +84,8 @@ export interface RoomSettings {
   revealBeatMs: number;
   scoringBeatMs: number;
   winningHonorScore: number;
+  /** Optional (used by admin test tables): preserve lobby seat order instead of shuffling on start */
+  keepLobbyOrder?: boolean;
 }
 
 export type RoomSettingsPresetKey = 'RELAXED' | 'NORMAL' | 'FAST';

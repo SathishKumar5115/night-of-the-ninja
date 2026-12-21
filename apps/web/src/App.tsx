@@ -17,7 +17,7 @@ import {
   TutorialOverlay,
 } from './components/TutorialOverlay.js';
 import { useGameRoom } from './hooks/useGameRoom.js';
-import { fetchCurrentUser } from './lib/api.js';
+import { fetchAuthSession } from './lib/api.js';
 import { getDemoFixture } from './lib/demo-views.js';
 import {
   usePlayerPreferences,
@@ -49,6 +49,10 @@ export function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(
     () => demoFixture?.demoUser ?? null,
   );
+  const [testControlsEnabled, setTestControlsEnabled] = useState(false);
+  const isPreviewFrame =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('preview') === '1';
   const [playerName, setPlayerName] = useState<string>(() => getSavedPlayerName());
   const [roomCode, setRoomCode] = useState<string | null>(() => {
     const fromUrl = getRoomCodeFromUrl();
@@ -84,8 +88,10 @@ export function App() {
   useEffect(() => {
     if (demoFixture) return;
     let cancelled = false;
-    fetchCurrentUser().then((user) => {
-      if (cancelled || !user) return;
+    fetchAuthSession().then(({ user, testControlsEnabled: testEnabled }) => {
+      if (cancelled) return;
+      setTestControlsEnabled(testEnabled);
+      if (!user) return;
       setCurrentUser(user);
       setPlayerName(user.displayName);
       savePlayerName(user.displayName);
@@ -109,12 +115,13 @@ export function App() {
   );
 
   // Auto-open the short skippable first-game tutorial the first time a player enters an active round
+  // (never auto-pop inside admin test tables or device preview iframes)
   useEffect(() => {
-    if (demoFixture) return;
+    if (demoFixture || isPreviewFrame || room.testMeta?.enabled) return;
     if (room.view && room.view.phase !== 'LOBBY' && !hasSeenTutorial()) {
       setTutorialOpen(true);
     }
-  }, [demoFixture, room.view?.phase]);
+  }, [demoFixture, isPreviewFrame, room.testMeta?.enabled, room.view?.phase]);
 
   const handleAuthenticated = (user: AuthUser) => {
     setCurrentUser(user);
@@ -339,17 +346,20 @@ export function App() {
     );
   }
 
-  // Room closed by admin, expired, or not found
+  // Room closed by admin, expired, private test table, or not found
   if (
     room.roomClosedReason ||
     room.errorCode === 'ROOM_NOT_FOUND' ||
-    room.errorCode === 'ROOM_EXPIRED'
+    room.errorCode === 'ROOM_EXPIRED' ||
+    room.errorCode === 'TEST_TABLE_PRIVATE'
   ) {
     const title = room.roomClosedReason
       ? 'Room Closed'
-      : room.errorCode === 'ROOM_EXPIRED'
-        ? 'Room Expired'
-        : 'Room Not Found';
+      : room.errorCode === 'TEST_TABLE_PRIVATE'
+        ? 'Private Test Table'
+        : room.errorCode === 'ROOM_EXPIRED'
+          ? 'Room Expired'
+          : 'Room Not Found';
     const message =
       room.roomClosedReason ??
       room.error ??
@@ -366,6 +376,44 @@ export function App() {
           >
             Back to Home
           </button>
+        </div>
+      </div>,
+    );
+  }
+
+  // Daily Durable Object free-tier cap or transient room-service unavailability (no retry loop!)
+  if (room.connectionError && !room.view) {
+    return wrapMotion(
+      <div className="safe-shell flex flex-col items-center justify-center bg-night-deep px-4 text-center">
+        <div
+          data-testid="room-limit-card"
+          className="paper-panel paper-deckled max-w-md space-y-4 overflow-hidden rounded-2xl border border-gold-seal/70 p-6"
+        >
+          <h1 className="font-brush relative text-xl text-moon-cream">
+            {room.connectionErrorCode === 'DAILY_LIMIT'
+              ? 'Game Rooms Temporarily Paused'
+              : 'Could Not Connect to Room'}
+          </h1>
+          <p className="relative text-sm text-moon-muted">
+            {room.connectionError}
+          </p>
+          <div className="relative flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              data-testid="try-again-btn"
+              onClick={room.retryConnection}
+              className="btn-seal px-4 py-2 text-sm"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={handleLeaveHome}
+              className="btn-tab px-4 py-2 text-sm"
+            >
+              Back to Home
+            </button>
+          </div>
         </div>
       </div>,
     );
@@ -449,6 +497,7 @@ export function App() {
           initialName={playerName}
           initialRoomCode={prefillCode}
           currentUser={currentUser}
+          canCreateTestTable={Boolean(currentUser?.isAdmin || testControlsEnabled)}
           muted={prefs.muted}
           onToggleMute={toggleMute}
           onEnterRoom={handleEnterRoom}
@@ -543,10 +592,12 @@ export function App() {
           view={room.view}
           playerId={room.playerId}
           currentUser={currentUser}
+          testMeta={room.testMeta}
           error={room.error}
           muted={prefs.muted}
           onToggleMute={toggleMute}
           onAction={room.sendAction}
+          onSendTestMessage={room.sendTestMessage}
           onOpenGuidebook={() => setGuidebookOpen(true)}
           onOpenSeatMenu={() => setSeatMenuOpen(true)}
           onOpenLeaderboard={() => setLeaderboardOpen(true)}
@@ -563,6 +614,9 @@ export function App() {
           actionPending={room.actionPending}
           error={room.error}
           muted={prefs.muted}
+          testMeta={room.testMeta}
+          isPreviewFrame={isPreviewFrame}
+          onSendTestMessage={room.sendTestMessage}
           onToggleMute={toggleMute}
           onAction={room.sendAction}
           onOpenGuidebook={() => setGuidebookOpen(true)}

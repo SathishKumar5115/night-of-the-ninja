@@ -473,18 +473,29 @@ export function applyAction(
         };
       }
       state.lobbyReadyIds = [];
-      // Shuffle seat ring once at match start (keeping hostId independent of seat order)
-      const shuffledSeats = shuffle(state.players, state.rngSeed);
-      state.rngSeed = shuffledSeats.nextSeed;
-      state.players = shuffledSeats.items;
-      state.players.forEach((p, idx) => {
-        p.seat = idx;
-      });
-      appendLog(
-        state,
-        nowMs,
-        `Seats shuffled: ${state.players.map((p) => p.name).join(' → ')}.`,
-      );
+      if (state.settings.keepLobbyOrder) {
+        state.players.forEach((p, idx) => {
+          p.seat = idx;
+        });
+        appendLog(
+          state,
+          nowMs,
+          `Lobby seat order kept: ${state.players.map((p) => p.name).join(' → ')}.`,
+        );
+      } else {
+        // Shuffle seat ring once at match start (keeping hostId independent of seat order)
+        const shuffledSeats = shuffle(state.players, state.rngSeed);
+        state.rngSeed = shuffledSeats.nextSeed;
+        state.players = shuffledSeats.items;
+        state.players.forEach((p, idx) => {
+          p.seat = idx;
+        });
+        appendLog(
+          state,
+          nowMs,
+          `Seats shuffled: ${state.players.map((p) => p.name).join(' → ')}.`,
+        );
+      }
       startNewRound(state, nowMs);
       return { ok: true, state };
     }

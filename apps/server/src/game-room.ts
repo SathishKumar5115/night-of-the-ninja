@@ -91,7 +91,19 @@ export class GameRoom extends Server<Env> {
   async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname.endsWith('/internal/init')) {
-      await this.getHost().markCreated();
+      let initOpts:
+        | {
+            testTable?: boolean;
+            ownerAccountId?: string | null;
+            ownerSessionToken?: string | null;
+          }
+        | undefined;
+      try {
+        initOpts = (await request.json()) as typeof initOpts;
+      } catch {
+        // empty body is valid for normal rooms
+      }
+      await this.getHost().markCreated(initOpts);
       return new Response(JSON.stringify({ ok: true }), {
         headers: { 'Content-Type': 'application/json' },
       });
