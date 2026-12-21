@@ -37,7 +37,6 @@ import { CountdownRing } from './CountdownRing.js';
 import { EventToast } from './EventToast.js';
 import { IntelDrawer } from './IntelDrawer.js';
 import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
-import { PhaseHelpModal } from './PhaseHelpModal.js';
 import {
   DesktopRecentEventsColumn,
   MobileRecentEventsStrip,
@@ -219,6 +218,7 @@ export function GameTable({
   onReturnHome,
   initialExplainCard = null,
 }: GameTableProps) {
+  const isPhone = useMediaQuery('(max-width: 767px)');
   const isLaptop = useMediaQuery('(min-width: 1024px)');
   const isTabletLandscape = useMediaQuery(
     '(min-width: 768px) and (max-width: 1023px) and (orientation: landscape)',
@@ -231,7 +231,6 @@ export function GameTable({
   const [intelOpen, setIntelOpen] = useState(false);
   const [intelInitialTab, setIntelInitialTab] = useState<'events' | 'intel'>('events');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [phaseHelpOpen, setPhaseHelpOpen] = useState(false);
   const [explainCard, setExplainCard] = useState<NinjaCard | null>(initialExplainCard);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [ownHouseHidden, setOwnHouseHidden] = useState(false);
@@ -378,6 +377,7 @@ export function GameTable({
   const self = view.self;
   const prompt = view.prompt;
   const myTurn = isPlayerActionNeeded(view);
+  const phoneFocusMode = isPhone && myTurn;
 
   // Your-turn alerts (background tab title flash, chime, phone vibration) & Screen Wake Lock
   useTurnAlerts(myTurn && view.phase !== 'GAME_OVER', view.stepId);
@@ -446,7 +446,15 @@ export function GameTable({
   };
 
   return (
-    <div className="safe-shell relative flex h-[100dvh] flex-col overflow-hidden">
+    <div
+      data-testid="game-screen"
+      data-phone-focus={phoneFocusMode ? 'true' : 'false'}
+      className={`safe-shell relative flex flex-col ${
+        phoneFocusMode
+          ? 'h-[100dvh] overflow-hidden'
+          : 'min-h-[100dvh] md:h-[100dvh] md:overflow-hidden'
+      }`}
+    >
       <TableBackground mood={isDawnPhase(view.phase) ? 'dawn' : 'night'} />
 
       {/* Admin Test Table Seat Switcher & Bot Controls (test tables ONLY) */}
@@ -688,13 +696,13 @@ export function GameTable({
         </div>
       </header>
 
-      {/* One-line Status Line directly under header ("Waiting on: ..." / resolving phase + "Locked: X/Y") */}
+      {/* One-line Status Line directly under header; in phone focus mode also shows House + Honor chips */}
       <div
         data-testid="status-line"
-        className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/40 bg-night-deep/80 px-3 py-1 text-[0.7rem] text-moon-muted backdrop-blur-sm"
+        className="relative z-20 flex shrink-0 items-center justify-between gap-1.5 border-b border-night-rim/40 bg-night-deep/80 px-2.5 py-1 text-[0.7rem] text-moon-muted backdrop-blur-sm md:px-3"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {view.submissionProgress && (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {view.submissionProgress && !phoneFocusMode && (
             <span
               data-testid="submission-progress"
               className="shrink-0 rounded border border-night-rim/65 bg-night-indigo/90 px-1.5 py-0.5 text-[0.65rem] font-bold text-gold-bright"
@@ -707,7 +715,39 @@ export function GameTable({
           </span>
         </div>
 
-        {canReopenNightRecap && (
+        {phoneFocusMode && self && (
+          <div
+            data-testid="focus-status-chips"
+            className="flex shrink-0 items-center gap-1"
+          >
+            <span
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.62rem] font-bold ${
+                self.houseInspectionLocked && !self.seenHouseCard
+                  ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
+                  : self.seenHouseCard
+                    ? houseBadgeClass(self.seenHouseCard)
+                    : 'border-night-rim bg-night-slate text-moon-muted'
+              }`}
+            >
+              {self.seenHouseCard && !self.houseInspectionLocked && (
+                <HouseIcon house={self.seenHouseCard.house} className="h-2.5 w-2.5" />
+              )}
+              <span>
+                {self.houseInspectionLocked && !self.seenHouseCard
+                  ? 'Covered'
+                  : self.seenHouseCard
+                    ? formatHouse(self.seenHouseCard)
+                    : '—'}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-0.5 rounded border border-gold-seal/50 bg-night-indigo/90 px-1.5 py-0.5 text-[0.62rem] font-bold text-gold-bright">
+              <ShurikenTokenIcon className="h-2.5 w-2.5" />
+              {self.totalHonor} pts
+            </span>
+          </div>
+        )}
+
+        {canReopenNightRecap && !phoneFocusMode && (
           <button
             type="button"
             onClick={handleReopenLastNight}
@@ -737,7 +777,11 @@ export function GameTable({
       <EventToast toast={activeToast} />
 
       {/* Main Responsive Table + Side Panel (Laptop >=1024px & Tablet Landscape only) */}
-      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className={`relative z-10 flex min-h-0 flex-1 ${
+          phoneFocusMode ? 'overflow-hidden' : 'md:overflow-hidden'
+        }`}
+      >
         <SeatTable
           players={view.players}
           selfId={playerId}
@@ -764,7 +808,6 @@ export function GameTable({
               onDismissNightRecap={() =>
                 setRecapDismissedRound(lastCompletedNight.round)
               }
-              onOpenPhaseHelp={() => setPhaseHelpOpen(true)}
               onToggleTarget={handleSeatClick}
               onAction={onAction}
               onExplainCard={setExplainCard}
@@ -782,20 +825,22 @@ export function GameTable({
         )}
       </div>
 
-      {/* Recent-Events Strip above Hand Tray: 3 lines on phone, 2 lines on tablet portrait, NEVER on laptop */}
+      {/* Recent-Events Strip: 1-line 28px bar in phone focus mode, 3 lines on phone waiting, 2 lines on tablet portrait, NEVER on laptop */}
       {!showSidePanel && (
         <MobileRecentEventsStrip
           log={view.log}
           maxItems={isTabletPortrait ? 2 : 3}
+          compactSingleLine={phoneFocusMode}
           onOpenFullLog={() => openDrawer('events')}
         />
       )}
 
-      {/* Sticky Bottom Hand Tray */}
-      <footer
-        data-testid="bottom-hand-tray"
-        className="safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/90 px-3 pt-2 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md"
-      >
+      {/* Sticky Bottom Hand Tray (hidden in phone focus mode — House & pts shown in status line) */}
+      {!phoneFocusMode && (
+        <footer
+          data-testid="bottom-hand-tray"
+          className="safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/90 px-3 pt-2 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md"
+        >
         {self ? (
           <div className="mx-auto flex max-w-5xl items-center justify-between gap-2.5 sm:gap-3">
             {/* Secret House + Private Honor Shurikens */}
@@ -874,7 +919,8 @@ export function GameTable({
             Spectator Mode · Public table view only
           </div>
         )}
-      </footer>
+        </footer>
+      )}
 
       <IntelDrawer
         key={intelOpen ? `open-${intelInitialTab}` : 'closed'}
@@ -886,12 +932,6 @@ export function GameTable({
         knowledge={self?.knowledge ?? []}
         shapeshifterActed={self?.shapeshifterActedThisRound ?? false}
         log={view.log}
-      />
-
-      <PhaseHelpModal
-        open={phaseHelpOpen}
-        view={view}
-        onClose={() => setPhaseHelpOpen(false)}
       />
 
       {/* Reopened "Last night" recap modal when viewed outside Dawn */}

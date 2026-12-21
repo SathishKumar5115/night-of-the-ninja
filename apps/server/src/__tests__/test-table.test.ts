@@ -344,8 +344,9 @@ describe('Admin Test Table & Bot Sandbox', () => {
             break;
           }
         }
+        const rounds = owner.latestView?.roundNumber ?? 1;
         expect(host.getAuthoritativeState().phase).toBe('GAME_OVER');
-        return { alarmRuns, statsRecordedCount };
+        return { alarmRuns, rounds, alarmsPerRound: alarmRuns / Math.max(1, rounds), statsRecordedCount };
       } else {
         await host.markCreated();
         const sockets: TestSocket[] = [];
@@ -402,8 +403,9 @@ describe('Admin Test Table & Bot Sandbox', () => {
             }
           }
         }
+        const rounds = sockets[0]?.latestView?.roundNumber ?? 1;
         expect(host.getAuthoritativeState().phase).toBe('GAME_OVER');
-        return { alarmRuns, statsRecordedCount };
+        return { alarmRuns, rounds, alarmsPerRound: alarmRuns / Math.max(1, rounds), statsRecordedCount };
       }
     };
 
@@ -412,7 +414,8 @@ describe('Admin Test Table & Bot Sandbox', () => {
 
     // Test table writes ZERO match stats
     expect(botResult.statsRecordedCount).toBe(0);
-    // Test game with 4 Auto bots uses no more alarm runs than 5 humans
-    expect(botResult.alarmRuns).toBeLessThanOrEqual(humanResult.alarmRuns + 2);
+    // Test game with 4 Auto bots uses no more alarm runs per round than 5 humans (fixed beats only, 0 per-bot alarms)
+    expect(botResult.alarmsPerRound).toBeLessThanOrEqual(humanResult.alarmsPerRound + 0.5);
+    expect(botResult.alarmsPerRound).toBeLessThanOrEqual(12);
   });
 });

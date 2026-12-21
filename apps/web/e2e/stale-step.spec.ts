@@ -250,12 +250,15 @@ async function advanceOneStepForAllPages(pages: Page[]): Promise<void> {
 
     const draftHeading = page.getByText(/Keep 1 (Ninja card|more card)/);
     if (await draftHeading.isVisible().catch(() => false)) {
-      const draftCard = draftHeading
-        .locator('xpath=ancestor::div[contains(@class,"paper-panel")][1]')
-        .locator('button:not([aria-label^="Explain"])')
+      const draftCard = page
+        .locator('[data-testid="draft-card-row"] [data-card-kind]')
         .first();
       if (await draftCard.isVisible().catch(() => false)) {
         await draftCard.click({ timeout: 800 }).catch(() => {});
+        const confirmBtn = page.getByTestId('prompt-primary-btn');
+        if (await confirmBtn.isEnabled().catch(() => false)) {
+          await confirmBtn.click({ timeout: 800 }).catch(() => {});
+        }
       }
       continue;
     }

@@ -31,6 +31,8 @@ const MOVE_CANCEL_PX = 8;
 interface NinjaCardFrameProps {
   card: NinjaCard;
   size?: CardSize;
+  /** Optional explicit width in px (used in phone focus mode to fit cards side-by-side without scrolling) */
+  customWidthPx?: number;
   selected?: boolean;
   disabled?: boolean;
   onClick?: () => void;
@@ -40,6 +42,7 @@ interface NinjaCardFrameProps {
 export function NinjaCardFrame({
   card,
   size = 'md',
+  customWidthPx,
   selected = false,
   disabled = false,
   onClick,
@@ -65,7 +68,6 @@ export function NinjaCardFrame({
     if (!onExplain) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     longPressTriggeredRef.current = false;
-    pointerStartRef.current = { x: e.clientX, y: e.clientY };
     cancelLongPress();
     pointerStartRef.current = { x: e.clientX, y: e.clientY };
     longPressTimerRef.current = window.setTimeout(() => {
@@ -94,21 +96,39 @@ export function NinjaCardFrame({
     onClick?.();
   };
 
+  // When a card is narrower than 120px (or size === 'sm'), hide rules text on the card itself
+  const effectiveNarrow =
+    customWidthPx !== undefined ? customWidthPx < 120 : size === 'sm';
+  const showCategoryLabel =
+    customWidthPx !== undefined ? customWidthPx >= 150 : size === 'lg';
+
   const nameSizeClass =
-    size === 'sm'
-      ? isLongName
-        ? 'text-[0.6rem] leading-[1.12]'
-        : 'text-[0.72rem] leading-[1.15]'
-      : size === 'md'
+    customWidthPx !== undefined
+      ? customWidthPx < 115
         ? isLongName
-          ? 'text-[0.74rem] leading-[1.15]'
-          : 'text-[0.84rem] leading-[1.15]'
-        : isLongName
-          ? 'text-[0.9rem] leading-[1.18]'
-          : 'text-[1rem] leading-[1.18]';
+          ? 'text-[0.62rem] leading-[1.12]'
+          : 'text-[0.74rem] leading-[1.15]'
+        : customWidthPx < 145
+          ? isLongName
+            ? 'text-[0.74rem] leading-[1.15]'
+            : 'text-[0.84rem] leading-[1.15]'
+          : isLongName
+            ? 'text-[0.88rem] leading-[1.18]'
+            : 'text-[0.98rem] leading-[1.18]'
+      : size === 'sm'
+        ? isLongName
+          ? 'text-[0.6rem] leading-[1.12]'
+          : 'text-[0.72rem] leading-[1.15]'
+        : size === 'md'
+          ? isLongName
+            ? 'text-[0.74rem] leading-[1.15]'
+            : 'text-[0.84rem] leading-[1.15]'
+          : isLongName
+            ? 'text-[0.9rem] leading-[1.18]'
+            : 'text-[1rem] leading-[1.18]';
 
   const descSizeClass =
-    size === 'lg'
+    (customWidthPx !== undefined ? customWidthPx >= 150 : size === 'lg')
       ? 'mt-1 line-clamp-3 text-[0.68rem] leading-snug text-moon-muted'
       : 'mt-0.5 line-clamp-3 text-[0.58rem] leading-snug text-moon-muted';
 
@@ -116,22 +136,28 @@ export function NinjaCardFrame({
     <motion.div
       layout
       initial={{ opacity: 0, y: 12, scale: 0.96 }}
-      animate={{ opacity: 1, y: selected ? -6 : 0, scale: selected ? 1.03 : 1 }}
+      animate={{ opacity: 1, y: selected ? -4 : 0, scale: selected ? 1.02 : 1 }}
       exit={{ opacity: 0, y: -12, scale: 0.94 }}
-      transition={{ duration: 0.26, ease: 'easeOut' }}
+      transition={{ duration: 0.24, ease: 'easeOut' }}
       data-card-kind={card.kind}
       data-card-size={size}
+      data-selected={selected ? 'true' : 'false'}
+      style={customWidthPx !== undefined ? { width: `${customWidthPx}px` } : undefined}
       className={`relative aspect-[5/7] shrink-0 select-none overflow-hidden rounded-xl border-2 bg-night-deep shadow-[0_10px_22px_-4px_rgba(6,11,20,0.7)] ${
-        SIZE_CLASSES[size]
-      } ${style.border} ${
-        selected ? `ring-2 ${style.ring}` : ''
+        customWidthPx === undefined ? SIZE_CLASSES[size] : ''
+      } ${
+        selected
+          ? 'border-gold-bright ring-2 ring-gold-seal shadow-[0_0_20px_rgba(200,162,86,0.45)]'
+          : style.border
       } ${disabled ? 'opacity-50' : ''}`}
     >
       {/* Responsive cut-paper WebP art (never contains baked text) */}
       <img
         src={`${artBase}-640.webp`}
         srcSet={buildResponsiveSrcSet(artBase)}
-        sizes={SIZE_ATTRS[size]}
+        sizes={
+          customWidthPx !== undefined ? `${customWidthPx}px` : SIZE_ATTRS[size]
+        }
         alt=""
         className="pointer-events-none absolute inset-0 h-full w-full object-cover"
       />
@@ -153,14 +179,14 @@ export function NinjaCardFrame({
         }}
         className="relative flex h-full w-full flex-col justify-between text-left disabled:cursor-not-allowed"
       >
-        {/* Top-left phase badge (icon + initiative on sm/md; full category on lg), leaving top-right free for "?" */}
+        {/* Top-left phase badge (icon + initiative on narrow/sm/md; full category on lg), leaving top-right free for "?" */}
         <div className="flex w-full items-start justify-start bg-gradient-to-b from-night-deep/80 via-night-deep/35 to-transparent p-1.5 pb-3 pr-10">
           <span
             title={`${style.label}${card.initiative !== null ? ` #${card.initiative}` : ''}`}
             className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[0.6rem] font-bold uppercase tracking-wide backdrop-blur-[2px] ${style.badge}`}
           >
             <CategoryIcon category={card.category} className="h-3 w-3 shrink-0" />
-            {size === 'lg' && <span>{style.label}</span>}
+            {showCategoryLabel && <span>{style.label}</span>}
             {card.initiative !== null && (
               <span className="font-extrabold text-moon-cream">
                 #{card.initiative}
@@ -172,7 +198,7 @@ export function NinjaCardFrame({
         {/* Bottom opaque cut-paper indigo ink strip covering bottom ~34% (fully covers corner sparkle) */}
         <div
           className={`mt-auto w-full border-t border-moon-cream/15 bg-night-indigo/95 px-1.5 pb-1.5 pt-1 ${
-            size === 'sm' ? 'min-h-[34%]' : 'min-h-[36%]'
+            effectiveNarrow ? 'min-h-[34%]' : 'min-h-[36%]'
           }`}
         >
           <div
@@ -182,7 +208,7 @@ export function NinjaCardFrame({
           >
             {card.name}
           </div>
-          {size !== 'sm' && <p className={descSizeClass}>{card.description}</p>}
+          {!effectiveNarrow && <p className={descSizeClass}>{card.description}</p>}
         </div>
       </button>
 
@@ -212,6 +238,8 @@ interface HouseCardFrameProps {
   covered?: boolean;
   coveredLabel?: string;
   size?: CardSize;
+  /** Optional explicit width in px for phone focus mode sizing */
+  customWidthPx?: number;
   onClick?: () => void;
 }
 
@@ -220,6 +248,7 @@ export function HouseCardFrame({
   covered = false,
   coveredLabel = 'Covered',
   size = 'md',
+  customWidthPx,
   onClick,
 }: HouseCardFrameProps) {
   const showBack = covered || card === null;
@@ -233,12 +262,17 @@ export function HouseCardFrame({
       initial={{ rotateY: 90, opacity: 0.7 }}
       animate={{ rotateY: 0, opacity: 1 }}
       transition={{ duration: 0.34, ease: 'easeOut' }}
-      className={`relative aspect-[5/7] shrink-0 overflow-hidden rounded-xl border-2 border-gold-seal/60 bg-night-deep shadow-[0_14px_26px_-6px_rgba(6,11,20,0.75)] ${SIZE_CLASSES[size]}`}
+      style={customWidthPx !== undefined ? { width: `${customWidthPx}px` } : undefined}
+      className={`relative aspect-[5/7] shrink-0 overflow-hidden rounded-xl border-2 border-gold-seal/60 bg-night-deep shadow-[0_14px_26px_-6px_rgba(6,11,20,0.75)] ${
+        customWidthPx === undefined ? SIZE_CLASSES[size] : ''
+      }`}
     >
       <img
         src={`${artBase}-640.webp`}
         srcSet={buildResponsiveSrcSet(artBase)}
-        sizes={SIZE_ATTRS[size]}
+        sizes={
+          customWidthPx !== undefined ? `${customWidthPx}px` : SIZE_ATTRS[size]
+        }
         alt=""
         className="pointer-events-none absolute inset-0 h-full w-full object-cover"
       />

@@ -21,7 +21,7 @@ interface SeatTableProps {
   players: PublicPlayerView[];
   selfId: string | null;
   hostId: string | null;
-  /** True when the viewer must act on a prompt right now (triggers compact 3-col phone chips + pinned action panel) */
+  /** True when the viewer must act on a prompt right now (triggers phone focus mode: hides seat grid, prompt fills height) */
   isMyTurn?: boolean;
   activeActorId?: string | null;
   highlightedTargetIds?: readonly string[];
@@ -81,78 +81,6 @@ const DESKTOP_TIER_STYLES: Record<
     shortCenterBox: 'md:max-h-[62%] md:w-[min(16rem,44%)] lg:max-h-[64%] lg:w-[min(21.5rem,36%)]',
   },
 };
-
-/** Compact ~44px tall 3-column phone seat chip shown while the player's action panel is pinned on screen */
-function CompactPhoneSeatChip({
-  player,
-  isSelf,
-  isActor,
-  isTargeted,
-  isSelectable,
-  isSelected,
-  onSelect,
-  onOpenNotes,
-}: {
-  player: PublicPlayerView;
-  isSelf: boolean;
-  isActor: boolean;
-  isTargeted: boolean;
-  isSelectable: boolean;
-  isSelected: boolean;
-  onSelect?: () => void;
-  onOpenNotes?: () => void;
-}) {
-  const borderClass = isSelected
-    ? 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
-    : isSelectable
-      ? 'border-gold-seal/80 bg-night-slate/92 hover:bg-night-mist/95 cursor-pointer'
-      : isTargeted
-        ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
-        : isActor
-          ? 'border-sky-400/80 ring-1 ring-sky-400/60 bg-night-slate/95'
-          : !player.alive
-            ? 'border-night-rim/40 bg-night-deep/85 opacity-70'
-            : isSelf
-              ? 'border-gold-seal ring-1 ring-gold-seal/70 bg-night-slate/92'
-              : 'border-night-rim/55 bg-night-slate/85';
-
-  return (
-    <button
-      type="button"
-      data-testid={`mobile-compact-seat-${player.seat}`}
-      onClick={() => {
-        if (isSelectable) onSelect?.();
-        else onOpenNotes?.();
-      }}
-      className={`paper-sheet flex h-[44px] w-full items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left transition ${borderClass}`}
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        <span
-          aria-hidden="true"
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            !player.alive
-              ? 'bg-seal-crimson'
-              : player.connected
-                ? 'bg-emerald-400'
-                : 'bg-moon-dim/55'
-          }`}
-        />
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="truncate text-[0.7rem] font-bold text-moon-cream">
-            {player.name}
-          </div>
-          <div className="flex items-center gap-1.5 text-[0.58rem] text-moon-dim">
-            <span className="font-mono">#{player.seat + 1}</span>
-            <span className="inline-flex items-center gap-0.5 font-semibold text-gold-bright">
-              <ShurikenTokenIcon className="h-2.5 w-2.5" />
-              {player.tokenCount}
-            </span>
-          </div>
-        </div>
-      </div>
-    </button>
-  );
-}
 
 function NotesTagIcon({ className = 'h-3 w-3' }: { className?: string }) {
   return (
@@ -224,6 +152,7 @@ function SeatBadge({
   onOpenNotes,
   desktopTier,
   shortDesktop = false,
+  hideStandee = false,
 }: {
   player: PublicPlayerView;
   isSelf: boolean;
@@ -237,6 +166,7 @@ function SeatBadge({
   onOpenNotes?: () => void;
   desktopTier?: DesktopSeatTier;
   shortDesktop?: boolean;
+  hideStandee?: boolean;
 }) {
   const borderClass = isSelected
     ? 'border-gold-seal ring-2 ring-gold-seal/80 bg-night-mist/95'
@@ -283,22 +213,26 @@ function SeatBadge({
           ? shortDesktop
             ? tierStyles.shortCard
             : tierStyles.card
-          : 'w-full gap-2 p-2 cursor-pointer'
+          : hideStandee
+            ? 'w-full gap-1.5 px-2 py-1.5 cursor-pointer'
+            : 'w-full gap-1.5 p-1.5 cursor-pointer'
       } ${borderClass}`}
     >
-      <StandeeFigure
-        standeeIndex={
-          player.avatarStandee ? player.avatarStandee - 1 : player.seat
-        }
-        alive={player.alive}
-        sizeClass={
-          tierStyles
-            ? shortDesktop
-              ? tierStyles.shortStandee
-              : tierStyles.standee
-            : 'h-11 w-11'
-        }
-      />
+      {!hideStandee && (
+        <StandeeFigure
+          standeeIndex={
+            player.avatarStandee ? player.avatarStandee - 1 : player.seat
+          }
+          alive={player.alive}
+          sizeClass={
+            tierStyles
+              ? shortDesktop
+                ? tierStyles.shortStandee
+                : tierStyles.standee
+              : 'h-9 w-9'
+          }
+        />
+      )}
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-1">
@@ -526,39 +460,21 @@ export function SeatTable({
   const ringSeats = computeSeatRingPositions(players, selfId, isShortViewport);
   const desktopTier = getDesktopSeatTier(players.length);
 
+  const dropPhoneStandees = players.length > 8;
+
   return (
     <div
       data-testid="seat-table-container"
-      className={`relative z-10 flex min-h-0 flex-1 flex-col px-2.5 py-1.5 md:block md:overflow-hidden md:p-0 ${
-        isMyTurn ? 'overflow-hidden' : 'overflow-y-auto'
+      className={`relative z-10 flex min-h-0 flex-1 flex-col px-2 py-1.5 md:block md:overflow-hidden md:p-0 ${
+        isMyTurn ? 'overflow-hidden' : ''
       }`}
     >
-      {/* Phone layout (< md): compact 3-col chips while acting so action panel stays pinned on screen; full grid when waiting */}
-      {isMyTurn ? (
+      {/* Phone layout (< md): hidden during focus mode (isMyTurn); full 3-col grid with ZERO inner scrollbar when waiting */}
+      {!isMyTurn && (
         <div
           data-testid="phone-seat-grid"
-          data-compact="true"
-          className="mb-1.5 grid min-h-0 flex-1 content-start grid-cols-3 gap-1.5 overflow-y-auto md:hidden"
-        >
-          {players.map((p) => (
-            <CompactPhoneSeatChip
-              key={p.id}
-              player={p}
-              isSelf={p.id === selfId}
-              isActor={p.id === activeActorId}
-              isTargeted={highlightedSet.has(p.id)}
-              isSelectable={selectableSet.has(p.id)}
-              isSelected={selectedSet.has(p.id)}
-              onSelect={() => onSelectSeat?.(p.id)}
-              onOpenNotes={() => onOpenSeatNotes?.(p.id)}
-            />
-          ))}
-        </div>
-      ) : (
-        <div
-          data-testid="phone-seat-grid"
-          data-compact="false"
-          className="mb-3 grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 md:hidden"
+          data-compact={dropPhoneStandees ? 'no-standee' : 'full'}
+          className="mb-2 grid shrink-0 grid-cols-3 gap-1.5 md:hidden"
         >
           {players.map((p) => (
             <SeatBadge
@@ -571,6 +487,7 @@ export function SeatTable({
               isSelectable={selectableSet.has(p.id)}
               isSelected={selectedSet.has(p.id)}
               notes={notesByPlayerId[p.id]}
+              hideStandee={dropPhoneStandees}
               onSelect={() => onSelectSeat?.(p.id)}
               onOpenNotes={() => onOpenSeatNotes?.(p.id)}
             />
@@ -617,11 +534,11 @@ export function SeatTable({
         ))}
       </div>
 
-      {/* Single mounted Center Action Panel: pinned above recent-events strip on phone turns, centered inside ring on md+ */}
+      {/* Single mounted Center Action Panel: fills all height in phone focus mode, centered inside ring on md+ */}
       <div
         data-testid="table-center-panel"
         className={`mx-auto flex w-full max-w-xl flex-col md:absolute md:left-1/2 md:top-1/2 md:z-20 md:max-w-none md:-translate-x-1/2 md:-translate-y-1/2 md:px-1 md:pb-0 ${
-          isMyTurn ? 'max-h-[72%] shrink-0 pb-0.5' : 'pb-2'
+          isMyTurn ? 'min-h-0 flex-1 md:flex-initial' : 'pb-2'
         } ${
           isShortViewport
             ? DESKTOP_TIER_STYLES[desktopTier].shortCenterBox

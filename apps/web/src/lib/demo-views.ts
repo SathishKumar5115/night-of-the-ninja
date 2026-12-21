@@ -358,6 +358,83 @@ export function getDemoFixture(screen: string): DemoFixture | null {
       };
     }
 
+    case 'night-waiting-11p': {
+      const waitPlayers = makePlayers(11);
+      waitPlayers[1]!.playedCards = [DEMO_CARDS.shapeshifter!];
+      waitPlayers[4]!.alive = false;
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'RESOLVE',
+          players: waitPlayers,
+          prompt: {
+            kind: 'WAITING_FOR_ACTION',
+            actorId: 'p-2',
+            cardKind: 'SHAPESHIFTER',
+            targetIds: ['p-3', 'p-6'],
+          },
+        },
+      };
+    }
+
+    case 'pick-target': {
+      const targetPlayers = makePlayers(11);
+      targetPlayers[4]!.alive = false;
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_SHINOBI',
+          nightStep: 'RESOLVE',
+          players: targetPlayers,
+          prompt: {
+            kind: 'PICK_TARGET',
+            cardKind: 'SHINOBI',
+            validTargetIds: targetPlayers.map((p) => p.id),
+          },
+        },
+      };
+    }
+
+    case 'grave-digger': {
+      const gdPlayers = makePlayers(7);
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'RESOLVE',
+          players: gdPlayers,
+          prompt: {
+            kind: 'GRAVE_DIGGER_PICK',
+            cardKind: 'GRAVE_DIGGER',
+            offeredCards: [
+              {
+                id: 'blind_assassin-3',
+                kind: 'BLIND_ASSASSIN',
+                category: 'BLIND_ASSASSIN',
+                name: 'Blind Assassin',
+                initiative: 3,
+                description: 'Choose a player and KILL them.',
+              },
+              {
+                id: 'spirit_merchant-4',
+                kind: 'SPIRIT_MERCHANT',
+                category: 'TRICKSTER',
+                name: 'Spirit Merchant',
+                initiative: 4,
+                description:
+                  "Look at another player's HONOR token or HOUSE card. You may swap one HONOR token with them.",
+              },
+            ],
+            immediatelyPlayableCardIds: ['blind_assassin-3', 'spirit_merchant-4'],
+          },
+        },
+      };
+    }
+
     case 'night-react': {
       const reactPlayers = makePlayers(7);
       reactPlayers[3]!.alive = false;

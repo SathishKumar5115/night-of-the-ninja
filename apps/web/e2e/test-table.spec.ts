@@ -358,12 +358,17 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
     await page.getByRole('button', { name: 'Ready for Draft' }).click();
     await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 8_000 });
 
-    // Pick 1 for Sensei, then Follow the action automatically switches to Manual Bot 2!
+    // Pick 1 for Sensei (first tap selects & shows rules, button confirms), then Follow switches to Manual Bot 2!
     await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
+    await expect(page.getByTestId('selected-card-info')).toHaveAttribute('data-has-selection', 'true');
+    await page.getByTestId('prompt-primary-btn').click();
     await page.waitForTimeout(250);
-    // Manual bot now needs Draft Pick 1 too
+    // Manual bot now needs Draft Pick 1 too (verify second tap on same card also confirms)
     await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 5_000 });
-    await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
+    const botCard = page.locator('[data-testid="draft-card-row"] [data-card-kind]').first();
+    await botCard.click();
+    await expect(botCard).toHaveAttribute('data-selected', 'true');
+    await botCard.click();
     await expect(page.getByText(/Ninja Draft · Pick 2 of 2/)).toBeVisible({ timeout: 8_000 });
 
     // Fast-forward to Round 2 via "Next Round" button

@@ -20,6 +20,8 @@ interface MobileRecentEventsProps {
   onOpenFullLog: () => void;
   /** 3 on phones, 2 on tablet portrait */
   maxItems?: number;
+  /** Single 28px bar shown during phone focus mode */
+  compactSingleLine?: boolean;
 }
 
 function leftEdgeClass(tone: LogEventTone): string {
@@ -157,9 +159,38 @@ export function MobileRecentEventsStrip({
   log,
   onOpenFullLog,
   maxItems = 3,
+  compactSingleLine = false,
 }: MobileRecentEventsProps) {
-  const recent = [...log].reverse().slice(0, maxItems);
+  const recent = [...log].reverse().slice(0, compactSingleLine ? 1 : maxItems);
   const touchStartYRef = useRef<number | null>(null);
+
+  if (compactSingleLine) {
+    const latest = recent[0] ?? null;
+    return (
+      <button
+        type="button"
+        data-testid="mobile-latest-event"
+        data-compact-focus="true"
+        aria-label="Latest event. Tap to open full log."
+        onClick={onOpenFullLog}
+        className="relative z-20 flex h-[calc(28px+env(safe-area-inset-bottom,0px))] w-full shrink-0 items-center justify-between gap-2 border-t border-night-rim/55 bg-night-indigo/94 px-3 pb-[env(safe-area-inset-bottom,0px)] text-left text-[0.68rem] text-moon-cream backdrop-blur-md transition hover:bg-night-slate/92"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {latest?.isPrivate && (
+            <span className="shrink-0 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.52rem] font-extrabold uppercase tracking-wider text-gold-bright">
+              Private
+            </span>
+          )}
+          <span className="truncate font-medium">
+            {latest ? formatCompactLog(latest) : 'No events yet — tap for log'}
+          </span>
+        </div>
+        <span className="shrink-0 text-[0.6rem] font-bold uppercase tracking-wider text-gold-bright/90">
+          Log ▴
+        </span>
+      </button>
+    );
+  }
 
   return (
     <div
