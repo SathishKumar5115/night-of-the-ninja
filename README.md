@@ -37,7 +37,11 @@ TypeScript npm workspaces monorepo:
    npm --workspace @notn/server run db:migrate:local
    ```
 
-3. **Start the server and web dev server in two terminals:**
+3. **Start both the local Worker server and Vite web server together** (uses `wrangler dev --local` + local D1 only — zero Cloudflare requests, never touches live D1):
+   ```bash
+   npm run dev
+   ```
+   Or start them in two separate terminals:
    ```bash
    # Terminal 1 — Cloudflare Worker + Durable Object + local D1 on 127.0.0.1:8787
    npm run dev:server
@@ -46,7 +50,7 @@ TypeScript npm workspaces monorepo:
    npm run dev:web
    ```
 
-4. Open `http://localhost:5173` in your browser (or `http://<your-lan-ip>:5173` from phones on the same Wi-Fi).
+4. Open `http://localhost:5173` on your laptop (or `http://<your-lan-ip>:5173` from phones on the same Wi-Fi). To test two players in one browser, open a normal window and an incognito/private window so each gets its own session token. Press `Ctrl+C` in the terminal to stop both servers.
 
 ## Testing
 

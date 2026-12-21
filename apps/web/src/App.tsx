@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import type { AuthUser } from '@notn/shared';
+import { CARD_GUIDEBOOK, type AuthUser, type NinjaCard } from '@notn/shared';
 import { AdminModal } from './components/AdminModal.js';
 import { AuthModal } from './components/AuthModal.js';
+import { NinjaCardFrame } from './components/CardFrame.js';
 import { GameTable } from './components/GameTable.js';
 import { GuidebookModal } from './components/GuidebookModal.js';
 import { HomeScreen } from './components/HomeScreen.js';
@@ -18,7 +19,10 @@ import {
 import { useGameRoom } from './hooks/useGameRoom.js';
 import { fetchCurrentUser } from './lib/api.js';
 import { getDemoFixture } from './lib/demo-views.js';
-import { usePlayerPreferences } from './lib/player-settings.js';
+import {
+  usePlayerPreferences,
+  type TitleFontChoice,
+} from './lib/player-settings.js';
 import {
   getDemoScreenFromUrl,
   getRoomCodeFromUrl,
@@ -32,6 +36,15 @@ export function App() {
   const demoFixture = demoScreen ? getDemoFixture(demoScreen) : null;
 
   const { prefs, updatePrefs, toggleMute } = usePlayerPreferences();
+
+  // Optional ?font=brush|classic|plain override in demo mode for automated font verification & previews
+  useEffect(() => {
+    if (!demoScreen) return;
+    const rawFont = new URLSearchParams(window.location.search).get('font');
+    if (rawFont === 'brush' || rawFont === 'classic' || rawFont === 'plain') {
+      document.documentElement.setAttribute('data-title-font', rawFont as TitleFontChoice);
+    }
+  }, [demoScreen]);
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(
     () => demoFixture?.demoUser ?? null,
@@ -141,6 +154,51 @@ export function App() {
       {node}
     </MotionConfig>
   );
+
+  // Demo gallery of all 13 Ninja cards at sm, md, and lg for automated readability & touch-target checks
+  if (demoScreen === 'card-gallery') {
+    const allCards: NinjaCard[] = CARD_GUIDEBOOK.map((entry) => ({
+      id: `gallery-${entry.kind.toLowerCase()}`,
+      kind: entry.kind,
+      category: entry.category,
+      name: entry.name,
+      initiative: entry.numbers ? entry.numbers[0]! : null,
+      description: entry.printedText,
+    }));
+    return wrapMotion(
+      <main
+        data-testid="card-gallery"
+        className="min-h-[100dvh] space-y-6 bg-night-deep p-4 text-moon-cream"
+      >
+        <header>
+          <h1 className="font-brush text-2xl text-gold-bright">
+            Ninja Card Gallery (All 13 Cards)
+          </h1>
+          <p className="text-xs text-moon-muted">
+            Rendered at sm, md, and lg to verify full card names and 44×44px hint targets.
+          </p>
+        </header>
+        {(['sm', 'md', 'lg'] as const).map((sz) => (
+          <section key={sz} data-testid={`gallery-row-${sz}`} className="space-y-2">
+            <h2 className="text-xs font-bold uppercase tracking-widest text-gold-bright">
+              Size: {sz}
+            </h2>
+            <div className="flex flex-wrap gap-3">
+              {allCards.map((card) => (
+                <NinjaCardFrame
+                  key={`${sz}-${card.id}`}
+                  card={card}
+                  size={sz}
+                  onClick={() => {}}
+                  onExplain={() => {}}
+                />
+              ))}
+            </div>
+          </section>
+        ))}
+      </main>,
+    );
+  }
 
   // Demo mode for visual/Playwright screenshot verification of every screen
   if (demoFixture) {

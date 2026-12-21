@@ -6,7 +6,9 @@ const SCREENSHOT_DIR = join(process.cwd(), 'e2e', 'screenshots');
 mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 const VIEWPORTS = [
+  { width: 360, height: 740, isMobile: true },
   { width: 375, height: 812, isMobile: true },
+  { width: 390, height: 844, isMobile: true },
   { width: 768, height: 1024, isMobile: false },
   { width: 1280, height: 800, isMobile: false },
   { width: 1920, height: 1080, isMobile: false },
@@ -117,6 +119,9 @@ for (const vp of VIEWPORTS) {
           await expect(page.getByTestId('settings-modal')).toBeVisible();
           await expect(page.getByTestId('toggle-reduce-motion')).toBeVisible();
           await expect(page.getByTestId('toggle-large-text')).toBeVisible();
+          await expect(page.getByTestId('title-font-brush')).toBeVisible();
+          await expect(page.getByTestId('title-font-classic')).toBeVisible();
+          await expect(page.getByTestId('title-font-plain')).toBeVisible();
         }
         if (screen.id === 'admin') {
           await expect(page.getByTestId('admin-modal')).toBeVisible();
@@ -124,18 +129,39 @@ for (const vp of VIEWPORTS) {
         }
 
         if (screen.hasTable) {
+          const expectsSidePanel =
+            vp.width >= 1024 || (vp.width >= 768 && vp.width > vp.height);
           if (vp.isMobile) {
             await expect(page.getByTestId('phone-seat-grid')).toBeVisible();
             await expect(page.getByTestId('desktop-seat-ring')).toBeHidden();
-            await expect(page.getByTestId('mobile-latest-event')).toBeVisible();
-            await expect(page.getByTestId('desktop-recent-events')).toBeHidden();
+            await expect(page.getByTestId('mobile-header-menu-btn')).toBeVisible();
+            await expect(page.getByTestId('mobile-intel-btn')).toBeVisible();
           } else {
             await expect(page.getByTestId('desktop-seat-ring')).toBeVisible();
             await expect(page.getByTestId('phone-seat-grid')).toBeHidden();
+          }
+          if (expectsSidePanel) {
             await expect(page.getByTestId('desktop-recent-events')).toBeVisible();
             await expect(page.getByTestId('mobile-latest-event')).toBeHidden();
+          } else {
+            await expect(page.getByTestId('mobile-latest-event')).toBeVisible();
+            await expect(page.getByTestId('desktop-recent-events')).toBeHidden();
           }
+          await expect(page.getByTestId('status-line')).toBeVisible();
           await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
+        }
+
+        if (screen.id === 'house-reveal') {
+          await expect(page.getByTestId('last-night-recap-card')).toBeVisible();
+          await expect(page.getByTestId('dismiss-recap-btn')).toBeVisible();
+        }
+
+        if (screen.id === 'draft' || screen.id === 'night-declare' || screen.id === 'night-react') {
+          const helpBtn = page.getByTestId('what-do-i-do-btn');
+          await expect(helpBtn).toBeVisible();
+          const helpBox = await helpBtn.boundingBox();
+          expect(helpBox).not.toBeNull();
+          expect(helpBox!.height).toBeGreaterThanOrEqual(44);
         }
 
         if (screen.id === 'house-view' || screen.id === 'draft' || screen.id === 'table-4p') {
@@ -273,3 +299,92 @@ for (const vp of VIEWPORTS) {
     }
   });
 }
+
+test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Targets', () => {
+  for (const font of ['brush', 'classic', 'plain'] as const) {
+    test(`renders all 13 Ninja cards at sm, md, lg with zero name truncation in "${font}" font`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.goto(`/?demo=card-gallery&font=${font}`, { waitUntil: 'networkidle' });
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(250);
+
+      await expect(page.getByTestId('card-gallery')).toBeVisible();
+      const attr = await page.evaluate(() =>
+        document.documentElement.getAttribute('data-title-font'),
+      );
+      expect(attr).toBe(font);
+
+      const failures = await page.evaluate(() => {
+        const names = Array.from(document.querySelectorAll('[data-testid="card-name"]'));
+        const issues: string[] = [];
+        for (const el of names) {
+          const text = el.textContent?.trim() ?? '';
+          const card = el.closest('[data-card-kind]');
+          const kind = card?.getAttribute('data-card-kind') ?? '?';
+          const size = card?.getAttribute('data-card-size') ?? '?';
+          if (!text) {
+            issues.push(`${kind}@${size}: empty name`);
+          }
+          if (text.includes('…') || text.includes('...')) {
+            issues.push(`${kind}@${size}: contains ellipsis ("${text}")`);
+          }
+          if (el.scrollWidth > el.clientWidth + 1) {
+            issues.push(
+              `${kind}@${size}: horizontal overflow scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth} ("${text}")`,
+            );
+          }
+        }
+        return { total: names.length, issues };
+      });
+
+      expect(failures.total).toBe(39); // 13 card kinds x 3 sizes (sm, md, lg)
+      expect(failures.issues).toEqual([]);
+    });
+  }
+
+  test('every card "?" explain button has at least a 44x44px hit area', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/?demo=card-gallery', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+
+    const buttons = page.getByTestId('card-explain-btn');
+    const count = await buttons.count();
+    expect(count).toBe(39);
+
+    for (let i = 0; i < count; i++) {
+      const box = await buttons.nth(i).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+  });
+
+  test('tablet landscape shows 240px side panel, Dawn recap dismisses and reopens from header', async ({
+    page,
+  }) => {
+    // Tablet landscape (900x640)
+    await page.setViewportSize({ width: 900, height: 640 });
+    await page.goto('/?demo=house-reveal', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(300);
+
+    const sidePanel = page.getByTestId('desktop-recent-events');
+    await expect(sidePanel).toBeVisible();
+    await expect(page.getByTestId('mobile-latest-event')).toBeHidden();
+    const panelBox = await sidePanel.boundingBox();
+    expect(panelBox).not.toBeNull();
+    expect(Math.round(panelBox!.width)).toBe(240);
+
+    // Dawn "Last night" recap card dismisses with "Got it" and reopens via header button
+    await expect(page.getByTestId('last-night-recap-card')).toBeVisible();
+    await page.getByTestId('dismiss-recap-btn').click();
+    await expect(page.getByTestId('last-night-recap-card')).toHaveCount(0);
+    await expect(page.getByText('House Lotus Wins!')).toBeVisible();
+
+    const reopenBtn = page.getByTestId('reopen-last-night-btn');
+    await expect(reopenBtn).toBeVisible();
+    await reopenBtn.click();
+    await expect(page.getByTestId('last-night-recap-card')).toBeVisible();
+  });
+});

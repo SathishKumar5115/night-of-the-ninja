@@ -1,97 +1,227 @@
+import { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import type { PublicLogEntry } from '@notn/shared';
-import { formatCompactLog } from '../lib/log-format.js';
+import {
+  classifyLogTone,
+  formatCompactLog,
+  getLogGroupLabel,
+  type LogEventTone,
+} from '../lib/log-format.js';
 
-interface RecentEventsProps {
+interface DesktopRecentEventsProps {
   log: PublicLogEntry[];
   onOpenFullLog: () => void;
+  /** True on tablet landscape (240px); false on laptop >=1024px (>=256px) */
+  compactTablet?: boolean;
+}
+
+interface MobileRecentEventsProps {
+  log: PublicLogEntry[];
+  onOpenFullLog: () => void;
+  /** 3 on phones, 2 on tablet portrait */
+  maxItems?: number;
+}
+
+function leftEdgeClass(tone: LogEventTone): string {
+  switch (tone) {
+    case 'KILL':
+      return 'border-l-seal-crimson';
+    case 'HONOR':
+      return 'border-l-gold-seal';
+    case 'PRIVATE':
+      return 'border-l-gold-bright bg-night-slate/65';
+    default:
+      return 'border-l-night-rim';
+  }
 }
 
 /**
- * Slim always-visible recent events column on tablet, laptop, and desktop (md+).
- * Displays the latest 6 events, newest first, with compact wording and gold PRIVATE tags.
+ * Always-visible recent events side panel on laptop (>= 1024px, >= 256px wide, last 10 events)
+ * and tablet landscape (768-1023px landscape, 240px wide).
+ * Features:
+ * - Ink-brush gold divider between entries (~6px vertical padding)
+ * - 3px left color edge by event type (kill crimson, honor gold, private gold, neutral rim)
+ * - Grouped by Round & Night/Dawn headers
+ * - Soft 3-second gold highlight on newly arrived top event (respects Reduce Motion)
  */
 export function DesktopRecentEventsColumn({
   log,
   onOpenFullLog,
-}: RecentEventsProps) {
-  const recent = [...log].reverse().slice(0, 6);
+  compactTablet = false,
+}: DesktopRecentEventsProps) {
+  const recent = [...log].reverse().slice(0, 10);
+  const newestId = recent[0]?.id ?? null;
+
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const prevNewestIdRef = useRef<string | null>(newestId);
+
+  useEffect(() => {
+    if (newestId && newestId !== prevNewestIdRef.current) {
+      prevNewestIdRef.current = newestId;
+      setHighlightedId(newestId);
+      const tid = window.setTimeout(() => {
+        setHighlightedId((cur) => (cur === newestId ? null : cur));
+      }, 3_000);
+      return () => window.clearTimeout(tid);
+    }
+    return undefined;
+  }, [newestId]);
+
+  // Group newest-first entries by Round & Night/Dawn/Draft
+  const groups: Array<{ label: string; entries: PublicLogEntry[] }> = [];
+  for (const entry of recent) {
+    const label = getLogGroupLabel(entry.round, entry.phase);
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && lastGroup.label === label) {
+      lastGroup.entries.push(entry);
+    } else {
+      groups.push({ label, entries: [entry] });
+    }
+  }
 
   return (
     <aside
       data-testid="desktop-recent-events"
       aria-label="Recent Events"
-      className="relative z-20 hidden shrink-0 flex-col border-l border-night-rim/55 bg-night-indigo/86 backdrop-blur-md md:flex md:w-40 lg:w-52 xl:w-56 2xl:w-64"
+      className={`relative z-20 flex shrink-0 flex-col border-l border-night-rim/55 bg-night-indigo/90 backdrop-blur-md ${
+        compactTablet ? 'w-[240px]' : 'w-64 xl:w-72'
+      }`}
     >
-      <div className="flex items-center justify-between gap-1.5 border-b border-night-rim/45 px-2.5 py-2">
-        <span className="text-[0.65rem] font-bold uppercase tracking-wider text-gold-bright">
+      <div className="flex items-center justify-between gap-1.5 border-b border-night-rim/45 px-3 py-2">
+        <span className="text-[0.68rem] font-bold uppercase tracking-wider text-gold-bright">
           Recent Events
         </span>
         <button
           type="button"
           onClick={onOpenFullLog}
-          className="btn-tab px-2 py-0.5 text-[0.62rem]"
+          className="btn-tab px-2.5 py-1 text-[0.64rem]"
         >
           Full Log
         </button>
       </div>
 
-      <ul className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
-        {recent.length === 0 ? (
-          <li className="text-[0.68rem] text-moon-dim">No events yet.</li>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+        {groups.length === 0 ? (
+          <p className="px-1 py-2 text-xs text-moon-dim">No events yet.</p>
         ) : (
-          recent.map((entry) => (
-            <li
-              key={entry.id}
-              className={`rounded-lg border px-2 py-1.5 text-[0.68rem] leading-snug ${
-                entry.isPrivate
-                  ? 'border-gold-seal/55 bg-night-slate/92 text-moon-cream'
-                  : 'border-night-rim/40 bg-night-deep/60 text-moon-muted'
-              }`}
-            >
-              {entry.isPrivate && (
-                <span className="mr-1 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.54rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                  Private
-                </span>
-              )}
-              <span>{formatCompactLog(entry)}</span>
-            </li>
-          ))
+          <div className="space-y-2.5">
+            {groups.map((group) => (
+              <section key={group.label} data-testid="log-group">
+                <h3 className="mb-1 px-1 text-[0.62rem] font-extrabold uppercase tracking-[0.14em] text-gold-bright/90">
+                  {group.label}
+                </h3>
+                <ul>
+                  {group.entries.map((entry, idx) => {
+                    const tone = classifyLogTone(entry);
+                    const isFresh = highlightedId === entry.id;
+                    return (
+                      <li key={entry.id}>
+                        {idx > 0 && <div className="ink-brush-divider" aria-hidden="true" />}
+                        <div
+                          data-event-tone={tone}
+                          className={`border-l-[3px] py-1.5 pl-2.5 pr-1.5 text-[0.72rem] leading-snug transition-colors duration-700 ${leftEdgeClass(
+                            tone,
+                          )} ${
+                            isFresh
+                              ? 'rounded-r-md bg-gold-seal/22 text-moon-cream'
+                              : entry.isPrivate
+                                ? 'rounded-r-md text-moon-cream'
+                                : 'text-moon-muted'
+                          }`}
+                        >
+                          {entry.isPrivate && (
+                            <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                              Private
+                            </span>
+                          )}
+                          <span>{formatCompactLog(entry)}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+          </div>
         )}
-      </ul>
+      </div>
     </aside>
   );
 }
 
 /**
- * One-line latest-event strip above the phone hand tray (< md).
- * Tapping anywhere opens the full Intel & Event Log drawer.
+ * Multi-line recent-events strip above the hand tray on phones (last 3 events)
+ * and tablet portrait (last 2 events). Newest on top, slides in, tap or swipe up opens full log.
  */
-export function MobileLatestEventStrip({
+export function MobileRecentEventsStrip({
   log,
   onOpenFullLog,
-}: RecentEventsProps) {
-  const latest = log[log.length - 1] ?? null;
+  maxItems = 3,
+}: MobileRecentEventsProps) {
+  const recent = [...log].reverse().slice(0, maxItems);
+  const touchStartYRef = useRef<number | null>(null);
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       data-testid="mobile-latest-event"
+      aria-label="Recent events. Tap or swipe up to open full log."
       onClick={onOpenFullLog}
-      className="relative z-20 flex w-full shrink-0 items-center justify-between gap-2 border-t border-night-rim/45 bg-night-slate/90 px-3 py-1.5 text-left backdrop-blur-md transition hover:bg-night-mist/90 md:hidden"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpenFullLog();
+        }
+      }}
+      onTouchStart={(e) => {
+        touchStartYRef.current = e.touches[0]?.clientY ?? null;
+      }}
+      onTouchEnd={(e) => {
+        const startY = touchStartYRef.current;
+        const endY = e.changedTouches[0]?.clientY ?? null;
+        touchStartYRef.current = null;
+        if (startY !== null && endY !== null && startY - endY > 28) {
+          onOpenFullLog();
+        }
+      }}
+      className="relative z-20 w-full shrink-0 cursor-pointer border-t border-night-rim/55 bg-night-indigo/92 px-3 py-1.5 text-left backdrop-blur-md transition hover:bg-night-slate/92"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {latest?.isPrivate && (
-          <span className="shrink-0 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.54rem] font-extrabold uppercase tracking-wider text-gold-bright">
-            Private
-          </span>
-        )}
-        <span className="truncate text-[0.7rem] font-medium text-moon-cream">
-          {latest ? formatCompactLog(latest) : 'Tap to view event log'}
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="text-[0.6rem] font-extrabold uppercase tracking-[0.16em] text-gold-bright">
+          Recent Events
+        </span>
+        <span className="text-[0.6rem] font-bold uppercase tracking-wider text-gold-bright/90">
+          Swipe up / Tap for log ▴
         </span>
       </div>
-      <span className="shrink-0 text-[0.64rem] font-bold uppercase tracking-wider text-gold-bright">
-        Log ▸
-      </span>
-    </button>
+
+      {recent.length === 0 ? (
+        <p className="text-[0.7rem] text-moon-dim">No events yet — tap to view log</p>
+      ) : (
+        <ul className="space-y-1">
+          {recent.map((entry, idx) => (
+            <motion.li
+              key={entry.id}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2 }}
+              className={`line-clamp-2 text-[0.7rem] leading-snug ${
+                idx === 0
+                  ? 'font-semibold text-moon-cream'
+                  : 'text-moon-muted/90'
+              }`}
+            >
+              {entry.isPrivate && (
+                <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.52rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                  Private
+                </span>
+              )}
+              <span>{formatCompactLog(entry)}</span>
+            </motion.li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

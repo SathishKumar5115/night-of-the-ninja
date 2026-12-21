@@ -133,6 +133,8 @@ export class RoomHost {
   private accountIdToPlayerId: Record<string, string> = {};
   private statsRecorded = false;
   private lifecycle!: RoomLifecycleState;
+  private stalledAlarmRunTimestamps: number[] = [];
+  private totalAlarmRunTimestamps: number[] = [];
 
   constructor(options: RoomHostOptions) {
     this.roomCode = options.roomCode.toUpperCase();
@@ -431,18 +433,43 @@ export class RoomHost {
     }
   }
 
-  private async syncAlarm(): Promise<void> {
+  private async syncAlarm(nowMs = this.now()): Promise<void> {
     if (this.lifecycle.status !== 'ACTIVE') {
       await this.storage.deleteAlarm();
       return;
     }
 
+    // Active sockets mean the room is not empty; clear any stale empty-room expiry
+    if (this.lifecycle.expireAt !== null && this.countActiveHelloSockets() > 0) {
+      this.lifecycle.expireAt = null;
+      this.lifecycle.allDisconnectedSince = null;
+    }
+
     const candidates: number[] = [];
     if (!this.state.paused && this.state.deadline !== null) {
-      candidates.push(this.state.deadline);
+      if (this.state.deadline > nowMs) {
+        candidates.push(this.state.deadline);
+      } else {
+        // Never schedule an alarm in the past; clear stale past deadline
+        console.warn(
+          JSON.stringify({
+            event: 'STALE_PAST_DEADLINE_CLEARED',
+            roomCode: this.roomCode,
+            phase: this.state.phase,
+            stepId: this.state.stepId,
+            deadline: this.state.deadline,
+            nowMs,
+          }),
+        );
+        this.state.deadline = null;
+      }
     }
     if (this.lifecycle.expireAt !== null) {
-      candidates.push(this.lifecycle.expireAt);
+      if (this.lifecycle.expireAt > nowMs) {
+        candidates.push(this.lifecycle.expireAt);
+      } else {
+        this.lifecycle.expireAt = null;
+      }
     }
 
     if (candidates.length > 0) {
@@ -839,7 +866,7 @@ export class RoomHost {
     });
     this.markRoomActive(nowMs);
     await this.persist();
-    await this.syncAlarm();
+    await this.syncAlarm(nowMs);
     sendMsg(conn, {
       type: 'WELCOME',
       playerId: null,
@@ -923,6 +950,7 @@ export class RoomHost {
     }
     this.markRoomActive(nowMs);
     await this.persist();
+    await this.syncAlarm(nowMs);
 
     sendMsg(targetConn, {
       type: 'WELCOME',
@@ -1112,45 +1140,139 @@ export class RoomHost {
 
   async onAlarm(): Promise<void> {
     await this.ensureLoaded();
-    if (this.lifecycle.status !== 'ACTIVE') return;
-
-    const nowMs = this.now();
-
-    // 1. Check empty-room expiration first
-    if (
-      this.lifecycle.expireAt !== null &&
-      nowMs >= this.lifecycle.expireAt &&
-      this.countActiveHelloSockets() === 0
-    ) {
-      this.lifecycle.status = 'EXPIRED';
-      this.lifecycle.expireAt = null;
-      this.lifecycle.lastActivityAt = nowMs;
+    if (this.lifecycle.status !== 'ACTIVE') {
       await this.storage.deleteAlarm();
-      await this.persist();
-      await this.syncRegistry();
       return;
     }
 
+    const nowMs = this.now();
+    const ALARM_DUE_GRACE_MS = 10;
+
+    // Global flood safety guard (even if stepId kept advancing abnormally fast)
+    this.totalAlarmRunTimestamps = this.totalAlarmRunTimestamps.filter(
+      (ts) => ts > nowMs - 10_000,
+    );
+    this.totalAlarmRunTimestamps.push(nowMs);
+    if (this.totalAlarmRunTimestamps.length > 25) {
+      console.error(
+        JSON.stringify({
+          event: 'ALARM_CIRCUIT_BREAKER_TRIPPED',
+          reason: 'GLOBAL_FLOOD',
+          roomCode: this.roomCode,
+          phase: this.state.phase,
+          stepId: this.state.stepId,
+          runsInLast10s: this.totalAlarmRunTimestamps.length,
+          deadline: this.state.deadline,
+          expireAt: this.lifecycle.expireAt,
+          nowMs,
+        }),
+      );
+      await this.storage.deleteAlarm();
+      return;
+    }
+
+    // Stalled-alarm safety guard: > 5 runs in 10 seconds without advancing stepId
+    this.stalledAlarmRunTimestamps = this.stalledAlarmRunTimestamps.filter(
+      (ts) => ts > nowMs - 10_000,
+    );
+    if (this.stalledAlarmRunTimestamps.length >= 5) {
+      this.stalledAlarmRunTimestamps.push(nowMs);
+      console.error(
+        JSON.stringify({
+          event: 'ALARM_CIRCUIT_BREAKER_TRIPPED',
+          reason: 'STALLED_LOOP',
+          roomCode: this.roomCode,
+          phase: this.state.phase,
+          stepId: this.state.stepId,
+          runsInLast10s: this.stalledAlarmRunTimestamps.length,
+          deadline: this.state.deadline,
+          expireAt: this.lifecycle.expireAt,
+          nowMs,
+        }),
+      );
+      await this.storage.deleteAlarm();
+      return;
+    }
+
+    let lifecycleDirty = false;
+
+    // 1. Check empty-room expiration first (10ms grace avoids extra wakeups if timer fires 1-2ms early)
+    if (
+      this.lifecycle.expireAt !== null &&
+      nowMs + ALARM_DUE_GRACE_MS >= this.lifecycle.expireAt
+    ) {
+      if (this.countActiveHelloSockets() === 0) {
+        this.lifecycle.status = 'EXPIRED';
+        this.lifecycle.expireAt = null;
+        this.lifecycle.lastActivityAt = nowMs;
+        this.stalledAlarmRunTimestamps = [];
+        await this.storage.deleteAlarm();
+        await this.persist();
+        await this.syncRegistry();
+        return;
+      }
+      // Sockets are connected, so room is active — clear stale expireAt instead of looping
+      this.lifecycle.expireAt = null;
+      this.lifecycle.allDisconnectedSince = null;
+      lifecycleDirty = true;
+    }
+
     // 2. Otherwise advance active game step timer (if unpaused and deadline elapsed)
-    if (!this.state.paused && this.state.deadline !== null && nowMs >= this.state.deadline) {
+    if (
+      !this.state.paused &&
+      this.state.deadline !== null &&
+      nowMs + ALARM_DUE_GRACE_MS >= this.state.deadline
+    ) {
+      const effectiveNow = Math.max(nowMs, this.state.deadline);
+      const prevStepId = this.state.stepId;
       const res = applyAction(
         this.state,
         { type: 'ADVANCE_TIMEOUT', stepId: this.state.stepId },
-        nowMs,
+        effectiveNow,
       );
       if (res.ok) {
         this.state = res.state;
-        this.lifecycle.lastActivityAt = nowMs;
+        this.lifecycle.lastActivityAt = effectiveNow;
+        if (this.state.stepId !== prevStepId) {
+          this.stalledAlarmRunTimestamps = [];
+        } else {
+          this.stalledAlarmRunTimestamps.push(nowMs);
+        }
+        await this.syncAlarm(effectiveNow);
         await this.persist();
-        await this.syncAlarm();
         this.broadcastViews();
         await this.syncRegistry();
         await this.maybeRecordMatchStats();
         return;
       }
+
+      // ADVANCE_TIMEOUT failed (e.g. NO_ACTIVE_TIMER): clear stale deadline instead of rescheduling in the past
+      this.stalledAlarmRunTimestamps.push(nowMs);
+      console.warn(
+        JSON.stringify({
+          event: 'ALARM_TIMEOUT_FAILED_CLEARED',
+          roomCode: this.roomCode,
+          phase: this.state.phase,
+          stepId: this.state.stepId,
+          code: res.code,
+          error: res.error,
+          deadline: this.state.deadline,
+          nowMs,
+        }),
+      );
+      this.state.deadline = null;
+      await this.syncAlarm(nowMs);
+      await this.persist();
+      return;
     }
 
-    // Reschedule whichever alarm remains
-    await this.syncAlarm();
+    // No state transition occurred on this wake; count toward stalled-alarm breaker
+    this.stalledAlarmRunTimestamps.push(nowMs);
+
+    // Reschedule only strictly future alarms (or delete if none remain)
+    await this.syncAlarm(nowMs);
+    if (lifecycleDirty) {
+      await this.persist();
+    }
   }
 }

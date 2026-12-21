@@ -1,5 +1,35 @@
 import { soundManager } from '../lib/audio.js';
-import type { PlayerPreferences } from '../lib/player-settings.js';
+import type { PlayerPreferences, TitleFontChoice } from '../lib/player-settings.js';
+
+const TITLE_FONT_OPTIONS: ReadonlyArray<{
+  id: TitleFontChoice;
+  label: string;
+  desc: string;
+  previewFontFamily: string;
+  previewFontWeight: number;
+}> = [
+  {
+    id: 'brush',
+    label: 'Brush',
+    desc: 'Japanese brush calligraphy',
+    previewFontFamily: "'Yuji Boku', Georgia, serif",
+    previewFontWeight: 400,
+  },
+  {
+    id: 'classic',
+    label: 'Classic',
+    desc: 'Crisp Japanese serif',
+    previewFontFamily: "'Shippori Mincho B1', Georgia, serif",
+    previewFontWeight: 800,
+  },
+  {
+    id: 'plain',
+    label: 'Plain',
+    desc: 'Cleanest sans-serif',
+    previewFontFamily: "'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif",
+    previewFontWeight: 700,
+  },
+];
 
 interface SettingsModalProps {
   open: boolean;
@@ -118,6 +148,53 @@ export function SettingsModal({
             >
               {prefs.reduceMotion ? 'On' : 'Off'}
             </button>
+          </div>
+
+          {/* Title Font */}
+          <div className="paper-sheet space-y-2.5 rounded-xl border border-night-rim/55 p-3.5">
+            <div>
+              <p className="text-sm font-bold text-moon-cream">Title Font</p>
+              <p className="text-[0.72rem] text-moon-dim">
+                Font used for card names, headings, and phase banners
+              </p>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Title font"
+              className="grid grid-cols-3 gap-2"
+            >
+              {TITLE_FONT_OPTIONS.map((opt) => {
+                const active = prefs.titleFont === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`title-font-${opt.id}`}
+                    onClick={() => onUpdate({ titleFont: opt.id })}
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-center transition ${
+                      active
+                        ? 'border-gold-bright bg-gold-seal/20 text-moon-cream ring-1 ring-gold-seal/70'
+                        : 'border-night-rim/55 bg-night-deep/60 text-moon-muted hover:border-gold-seal/55 hover:bg-night-mist/50'
+                    }`}
+                  >
+                    <span
+                      style={{
+                        fontFamily: opt.previewFontFamily,
+                        fontWeight: opt.previewFontWeight,
+                      }}
+                      className="text-base leading-tight text-moon-cream"
+                    >
+                      Shinobi
+                    </span>
+                    <span className="text-[0.68rem] font-bold text-gold-bright">
+                      {opt.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Larger Text */}

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { soundManager } from './audio.js';
 
+export type TitleFontChoice = 'brush' | 'classic' | 'plain';
+
 export interface PlayerPreferences {
   /** 0..100 */
   volumePercent: number;
   muted: boolean;
   reduceMotion: boolean;
   largeText: boolean;
+  titleFont: TitleFontChoice;
 }
 
 const PREFS_KEY = 'notn_player_prefs_v1';
@@ -23,6 +26,7 @@ export function loadPlayerPreferences(): PlayerPreferences {
     muted: soundManager.isMuted(),
     reduceMotion: defaultReduce,
     largeText: false,
+    titleFont: 'brush',
   };
 
   if (typeof window === 'undefined') return defaultPrefs;
@@ -30,6 +34,10 @@ export function loadPlayerPreferences(): PlayerPreferences {
     const raw = window.localStorage.getItem(PREFS_KEY);
     if (!raw) return defaultPrefs;
     const parsed = JSON.parse(raw) as Partial<PlayerPreferences>;
+    const validTitleFont: TitleFontChoice =
+      parsed.titleFont === 'classic' || parsed.titleFont === 'plain' || parsed.titleFont === 'brush'
+        ? parsed.titleFont
+        : 'brush';
     return {
       volumePercent:
         typeof parsed.volumePercent === 'number' && Number.isFinite(parsed.volumePercent)
@@ -42,6 +50,7 @@ export function loadPlayerPreferences(): PlayerPreferences {
           : defaultReduce,
       largeText:
         typeof parsed.largeText === 'boolean' ? parsed.largeText : false,
+      titleFont: validTitleFont,
     };
   } catch {
     return defaultPrefs;
@@ -61,6 +70,7 @@ function applyDomPreferences(prefs: PlayerPreferences): void {
   } else {
     root.removeAttribute('data-large-text');
   }
+  root.setAttribute('data-title-font', prefs.titleFont);
 }
 
 export function usePlayerPreferences() {

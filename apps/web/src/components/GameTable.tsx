@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import type { GameAction, NinjaCard, PlayerGameView } from '@notn/shared';
+import type { GameAction, NinjaCard, PlayerGameView, PublicLogEntry } from '@notn/shared';
+import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { useTurnAlerts } from '../hooks/useTurnAlerts.js';
 import { useWakeLock } from '../hooks/useWakeLock.js';
 import { soundManager } from '../lib/audio.js';
-import { classifyToastEvent, type ToastNotice } from '../lib/log-format.js';
+import {
+  classifyToastEvent,
+  formatCompactLog,
+  type ToastNotice,
+} from '../lib/log-format.js';
 import {
   buildSeatNotes,
   type SeatGuess,
@@ -25,9 +30,10 @@ import { CountdownRing } from './CountdownRing.js';
 import { EventToast } from './EventToast.js';
 import { IntelDrawer } from './IntelDrawer.js';
 import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
+import { PhaseHelpModal } from './PhaseHelpModal.js';
 import {
   DesktopRecentEventsColumn,
-  MobileLatestEventStrip,
+  MobileRecentEventsStrip,
 } from './RecentEventsPanel.js';
 import { SeatNotesModal } from './SeatNotesModal.js';
 import { SeatTable } from './SeatTable.js';
@@ -89,6 +95,87 @@ function isPlayerActionNeeded(view: PlayerGameView): boolean {
   return false;
 }
 
+function buildStatusLineText(view: PlayerGameView): string {
+  const nameOf = (id: string) =>
+    view.players.find((p) => p.id === id)?.name ?? id;
+  const pr = view.prompt;
+
+  // Never show waiting player names during Night (no-tell timing; engine already omits them)
+  if (
+    (view.phase === 'HOUSE_VIEW' ||
+      view.phase === 'DRAFT_PICK_1' ||
+      view.phase === 'DRAFT_PICK_2') &&
+    view.submissionProgress?.waitingOnPlayerIds &&
+    view.submissionProgress.waitingOnPlayerIds.length > 0
+  ) {
+    const names = view.submissionProgress.waitingOnPlayerIds.map(nameOf).join(', ');
+    return `Waiting on: ${names}`;
+  }
+
+  if (pr) {
+    if (pr.kind === 'WAITING_FOR_ACTION') {
+      const actor = nameOf(pr.actorId);
+      const targets = pr.targetIds.map(nameOf);
+      const phaseLabel = phaseTitle(view.phase).replace(/^Night \d+ · /, '');
+      return targets.length > 0
+        ? `${phaseLabel} phase: ${actor} on ${targets.join(' & ')}`
+        : `${phaseLabel} phase: ${actor} is choosing`;
+    }
+    if (pr.kind === 'WAITING_FOR_REACTION') {
+      return `Reaction window: waiting on ${nameOf(pr.targetId)}`;
+    }
+    if (pr.kind === 'REACT_TO_KILL') {
+      return `${nameOf(pr.attackerId)} attacked you — react now`;
+    }
+    if (pr.kind === 'DECLARE_PHASE') {
+      return pr.alreadyDeclared
+        ? `${phaseTitle(view.phase)}: locked in, waiting for others`
+        : `${phaseTitle(view.phase)}: play a card or pass`;
+    }
+    if (pr.kind === 'PHASE_BEAT') {
+      return pr.beat === 'ANNOUNCE'
+        ? `${phaseTitle(view.phase)} begins`
+        : `${phaseTitle(view.phase)} complete`;
+    }
+    if (
+      pr.kind === 'PICK_TARGET' ||
+      pr.kind === 'PICK_TWO_TARGETS' ||
+      pr.kind === 'DECIDE_SWAP' ||
+      pr.kind === 'GRAVE_DIGGER_PICK' ||
+      pr.kind === 'DECIDE_REVEAL' ||
+      pr.kind === 'SPIRIT_MERCHANT_PEEK' ||
+      pr.kind === 'SPIRIT_MERCHANT_SWAP' ||
+      pr.kind === 'THIEF_STEAL' ||
+      pr.kind === 'SHINOBI_DECIDE_KILL'
+    ) {
+      return `${phaseTitle(view.phase)}: your turn to choose`;
+    }
+  }
+
+  if (view.phase === 'HOUSE_REVEAL') return 'Dawn: surviving Houses revealed';
+  if (view.phase === 'SCORING') return 'Dawn: Honor tokens awarded';
+  if (view.phase === 'GAME_OVER') return 'Match complete — final standings';
+  return phaseTitle(view.phase);
+}
+
+function IntelEyeIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5Z" />
+      <circle cx="10" cy="10" r="2.2" />
+    </svg>
+  );
+}
+
 export function GameTable({
   view,
   playerId,
@@ -105,14 +192,53 @@ export function GameTable({
   onReturnHome,
   initialExplainCard = null,
 }: GameTableProps) {
+  const isLaptop = useMediaQuery('(min-width: 1024px)');
+  const isTabletLandscape = useMediaQuery(
+    '(min-width: 768px) and (max-width: 1023px) and (orientation: landscape)',
+  );
+  const isTabletPortrait = useMediaQuery(
+    '(min-width: 768px) and (max-width: 1023px) and (orientation: portrait)',
+  );
+  const showSidePanel = isLaptop || isTabletLandscape;
+
   const [intelOpen, setIntelOpen] = useState(false);
+  const [intelInitialTab, setIntelInitialTab] = useState<'events' | 'intel'>('events');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [phaseHelpOpen, setPhaseHelpOpen] = useState(false);
   const [explainCard, setExplainCard] = useState<NinjaCard | null>(initialExplainCard);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [ownHouseHidden, setOwnHouseHidden] = useState(false);
   // Private client-only per-seat guesses (never transmitted to server; cleared every round)
   const [seatGuesses, setSeatGuesses] = useState<Record<string, SeatGuess>>({});
   const [activeNotesPlayerId, setActiveNotesPlayerId] = useState<string | null>(null);
-  const [activeToast, setActiveToast] = useState<ToastNotice | null>(null);
+  // Queued 4-second kill/honor toasts (two events in a row both show)
+  const [toastQueue, setToastQueue] = useState<ToastNotice[]>([]);
+
+  // "Last night" recap card state (shown automatically at Dawn; reopenable from header until next night ends)
+  const [recapDismissedRound, setRecapDismissedRound] = useState<number | null>(null);
+  const [recapModalOpen, setRecapModalOpen] = useState(false);
+
+  const lastCompletedNight = useMemo<{ round: number; events: PublicLogEntry[] }>(() => {
+    const isDawnNow =
+      view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING' || view.phase === 'GAME_OVER';
+    const targetRound = isDawnNow ? view.roundNumber : view.roundNumber - 1;
+    if (targetRound <= 0) return { round: 0, events: [] };
+    const events = view.log.filter(
+      (e) => e.round === targetRound && e.phase.startsWith('NIGHT_'),
+    );
+    return { round: targetRound, events };
+  }, [view.log, view.phase, view.roundNumber]);
+
+  const isDawnRecapPhase = view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING';
+  const showCenterNightRecap =
+    isDawnRecapPhase &&
+    lastCompletedNight.events.length > 0 &&
+    recapDismissedRound !== lastCompletedNight.round;
+
+  const canReopenNightRecap =
+    lastCompletedNight.events.length > 0 &&
+    view.phase !== 'GAME_OVER' &&
+    (!isDawnRecapPhase || recapDismissedRound === lastCompletedNight.round);
 
   // Clear private seat guesses automatically whenever a new round starts (or game ends)
   const prevRoundRef = useRef(view.roundNumber);
@@ -123,30 +249,34 @@ export function GameTable({
     }
   }, [view.roundNumber]);
 
-  // Trigger short toasts for newly arrived Kills, House flips, and Honor gained
+  // Queue kills and honor events (4 seconds each, shown sequentially)
   const seenLogIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (seenLogIdsRef.current === null) {
       seenLogIdsRef.current = new Set(view.log.map((e) => e.id));
       return;
     }
-    let latestToast: ToastNotice | null = null;
+    const incoming: ToastNotice[] = [];
     for (const entry of view.log) {
       if (!seenLogIdsRef.current.has(entry.id)) {
         seenLogIdsRef.current.add(entry.id);
         const notice = classifyToastEvent(entry);
-        if (notice) latestToast = notice;
+        if (notice) incoming.push(notice);
       }
     }
-    if (latestToast) {
-      setActiveToast(latestToast);
-      const tid = window.setTimeout(() => {
-        setActiveToast((cur) => (cur?.id === latestToast!.id ? null : cur));
-      }, 3_400);
-      return () => window.clearTimeout(tid);
+    if (incoming.length > 0) {
+      setToastQueue((prev) => [...prev, ...incoming]);
     }
-    return undefined;
   }, [view.log]);
+
+  const activeToast = toastQueue[0] ?? null;
+  useEffect(() => {
+    if (!activeToast) return undefined;
+    const tid = window.setTimeout(() => {
+      setToastQueue((prev) => prev.slice(1));
+    }, 4_000);
+    return () => window.clearTimeout(tid);
+  }, [activeToast?.id]);
 
   const notesByPlayerId = useMemo<Record<string, SeatNotesSummary>>(() => {
     const out: Record<string, SeatNotesSummary> = {};
@@ -228,6 +358,7 @@ export function GameTable({
   const activeCat = phaseToCategory(view.phase);
   const phaseStyle = activeCat ? CATEGORY_STYLES[activeCat] : null;
   const totalSeconds = getStepDurationSeconds(view);
+  const statusLineText = useMemo(() => buildStatusLineText(view), [view]);
 
   let activeActorId: string | null = null;
   let highlightedTargetIds: string[] = [];
@@ -274,51 +405,69 @@ export function GameTable({
     }
   };
 
+  const handleReopenLastNight = () => {
+    if (isDawnRecapPhase) {
+      setRecapDismissedRound(null);
+    } else {
+      setRecapModalOpen(true);
+    }
+  };
+
+  const openDrawer = (tab: 'events' | 'intel') => {
+    setIntelInitialTab(tab);
+    setIntelOpen(true);
+  };
+
   return (
     <div className="safe-shell relative flex h-[100dvh] flex-col overflow-hidden">
       <TableBackground mood={isDawnPhase(view.phase) ? 'dawn' : 'night'} />
 
-      {/* Top HUD Bar */}
+      {/* Top HUD Bar — single row on phones (< md) with Intel badge + "⋯" overflow menu */}
       <header
-        className={`safe-top relative z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 shadow-md backdrop-blur-md transition-colors ${
+        data-testid="game-header"
+        className={`safe-top relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors md:px-3 md:py-2 ${
           myTurn
             ? 'border-gold-seal/70 bg-night-indigo/92'
             : 'border-night-rim/50 bg-night-indigo/86'
         }`}
       >
-        <div className="flex items-center gap-2">
-          <span className="rounded border border-gold-seal/45 bg-night-slate/90 px-2 py-0.5 font-mono text-xs font-bold tracking-widest text-gold-bright">
+        <div className="flex min-w-0 items-center gap-1.5 md:gap-2">
+          <span className="shrink-0 rounded border border-gold-seal/45 bg-night-slate/90 px-1.5 py-0.5 font-mono text-[0.7rem] font-bold tracking-widest text-gold-bright md:px-2 md:text-xs">
             {view.roomCode}
           </span>
           <span
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-xs font-bold ${
+            className={`inline-flex min-w-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[0.7rem] font-bold md:gap-1.5 md:text-xs ${
               phaseStyle
                 ? phaseStyle.badge
                 : 'border-night-rim/70 bg-night-slate/90 text-moon-cream'
             }`}
           >
-            {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5" />}
-            <span>
+            {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5 shrink-0" />}
+            <span className="truncate">
               R{view.roundNumber} · {phaseTitle(view.phase)}
             </span>
           </span>
+
+          {/* "Last night" reopen button next to phase name (md+ directly in header) */}
+          {canReopenNightRecap && (
+            <button
+              type="button"
+              data-testid="reopen-last-night-btn"
+              onClick={handleReopenLastNight}
+              className="btn-tab btn-tab-gold hidden shrink-0 px-2 py-0.5 text-[0.68rem] md:inline-flex"
+            >
+              Last night
+            </button>
+          )}
+
           {view.paused && (
-            <span className="rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.65rem] font-bold uppercase text-moon-cream ring-1 ring-seal-crimson/70">
+            <span className="shrink-0 rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.62rem] font-bold uppercase text-moon-cream ring-1 ring-seal-crimson/70">
               Paused
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {view.submissionProgress && (
-            <span
-              data-testid="submission-progress"
-              className="rounded-lg border border-night-rim/65 bg-night-deep/75 px-2 py-1 text-[0.7rem] font-semibold text-moon-cream"
-            >
-              Locked: {view.submissionProgress.submitted}/{view.submissionProgress.total}
-            </span>
-          )}
-
+        <div className="relative flex shrink-0 items-center gap-1.5 text-xs">
           {(secondsLeft !== null || view.paused) && view.phase !== 'GAME_OVER' ? (
             <CountdownRing
               secondsLeft={secondsLeft ?? 0}
@@ -328,68 +477,209 @@ export function GameTable({
           ) : (
             !view.settings.timersEnabled &&
             view.phase !== 'GAME_OVER' && (
-              <span className="rounded-full border border-night-rim/60 bg-night-deep/75 px-2 py-0.5 text-[0.68rem] font-semibold text-moon-dim">
-                Timers Off
+              <span className="rounded-full border border-night-rim/60 bg-night-deep/75 px-2 py-0.5 text-[0.65rem] font-semibold text-moon-dim">
+                No Timer
               </span>
             )
           )}
 
-          {isHost &&
-            view.phase !== 'GAME_OVER' &&
-            (view.deadline !== null || view.paused) && (
-              <button
-                type="button"
-                onClick={() =>
-                  onAction({ type: 'TOGGLE_PAUSE', playerId: playerId! })
-                }
-                className="btn-tab px-2.5 py-1 text-[0.7rem]"
+          {/* Phone compact controls: Intel icon + count badge, and "⋯" overflow menu */}
+          <div className="flex items-center gap-1.5 md:hidden">
+            <button
+              type="button"
+              data-testid="mobile-intel-btn"
+              aria-label={`Private Intel (${self?.knowledge.length ?? 0})`}
+              onClick={() => openDrawer('intel')}
+              className="btn-tab btn-tab-gold relative flex h-9 min-w-[40px] items-center justify-center gap-1 px-2 text-xs"
+            >
+              <IntelEyeIcon className="h-4 w-4" />
+              <span className="font-mono text-[0.68rem] font-extrabold">
+                {self?.knowledge.length ?? 0}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="mobile-header-menu-btn"
+              aria-label="More options"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              className="btn-tab flex h-9 w-9 items-center justify-center text-base font-bold"
+            >
+              ⋯
+            </button>
+          </div>
+
+          {/* Desktop/Tablet full header buttons */}
+          <div className="hidden items-center gap-1.5 md:flex">
+            {isHost &&
+              view.phase !== 'GAME_OVER' &&
+              (view.deadline !== null || view.paused) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAction({ type: 'TOGGLE_PAUSE', playerId: playerId! })
+                  }
+                  className="btn-tab px-2.5 py-1 text-[0.7rem]"
+                >
+                  {view.paused ? 'Resume' : 'Pause'}
+                </button>
+              )}
+
+            <button
+              type="button"
+              onClick={() => openDrawer('intel')}
+              className="btn-tab btn-tab-gold px-2.5 py-1 text-[0.7rem]"
+            >
+              Intel ({self?.knowledge.length ?? 0})
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSeatMenu}
+              className="btn-tab px-2.5 py-1 text-[0.7rem]"
+            >
+              Seat
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenGuidebook}
+              className="btn-tab px-2.5 py-1 text-[0.7rem]"
+            >
+              Guide
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-tab px-2.5 py-1 text-[0.7rem]"
+            >
+              Settings
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+              className="btn-tab px-2.5 py-1 text-[0.7rem]"
+            >
+              {muted ? 'Muted' : 'SFX'}
+            </button>
+          </div>
+
+          {/* Phone "⋯" dropdown popover */}
+          {mobileMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40 md:hidden"
+                onClick={() => setMobileMenuOpen(false)}
+              />
+              <div
+                data-testid="mobile-header-menu"
+                className="paper-panel absolute top-full right-0 z-50 mt-1.5 flex w-44 flex-col gap-1 rounded-xl border border-gold-seal/55 p-2 shadow-2xl md:hidden"
               >
-                {view.paused ? 'Resume' : 'Pause'}
-              </button>
-            )}
-
-          <button
-            type="button"
-            onClick={() => setIntelOpen(true)}
-            className="btn-tab btn-tab-gold px-2.5 py-1 text-[0.7rem]"
-          >
-            Intel ({self?.knowledge.length ?? 0})
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSeatMenu}
-            className="btn-tab px-2.5 py-1 text-[0.7rem]"
-          >
-            Seat
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenGuidebook}
-            className="btn-tab px-2.5 py-1 text-[0.7rem]"
-          >
-            Guide
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="btn-tab px-2.5 py-1 text-[0.7rem]"
-          >
-            Settings
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-            className="btn-tab px-2.5 py-1 text-[0.7rem]"
-          >
-            {muted ? 'Muted' : 'SFX'}
-          </button>
+                {canReopenNightRecap && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleReopenLastNight();
+                    }}
+                    className="btn-tab btn-tab-gold min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                  >
+                    Last night recap
+                  </button>
+                )}
+                {isHost &&
+                  view.phase !== 'GAME_OVER' &&
+                  (view.deadline !== null || view.paused) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onAction({ type: 'TOGGLE_PAUSE', playerId: playerId! });
+                      }}
+                      className="btn-tab min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                    >
+                      {view.paused ? 'Resume Timer' : 'Pause Timer'}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenSeatMenu();
+                  }}
+                  className="btn-tab min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                >
+                  Seat &amp; Rejoin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenGuidebook();
+                  }}
+                  className="btn-tab min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                >
+                  Guidebook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="btn-tab min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                >
+                  Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onToggleMute();
+                  }}
+                  className="btn-tab min-h-[40px] justify-start px-3 py-1.5 text-xs"
+                >
+                  Sound: {muted ? 'Muted' : 'On (SFX)'}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
+
+      {/* One-line Status Line directly under header ("Waiting on: ..." / resolving phase + "Locked: X/Y") */}
+      <div
+        data-testid="status-line"
+        className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/40 bg-night-deep/80 px-3 py-1 text-[0.7rem] text-moon-muted backdrop-blur-sm"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {view.submissionProgress && (
+            <span
+              data-testid="submission-progress"
+              className="shrink-0 rounded border border-night-rim/65 bg-night-indigo/90 px-1.5 py-0.5 text-[0.65rem] font-bold text-gold-bright"
+            >
+              Locked: {view.submissionProgress.submitted}/{view.submissionProgress.total}
+            </span>
+          )}
+          <span className="truncate font-medium text-moon-cream/90">
+            {statusLineText}
+          </span>
+        </div>
+
+        {canReopenNightRecap && (
+          <button
+            type="button"
+            onClick={handleReopenLastNight}
+            className="shrink-0 rounded border border-gold-seal/55 bg-night-slate/85 px-2 py-0.5 text-[0.64rem] font-bold text-gold-bright md:hidden"
+          >
+            Last night
+          </button>
+        )}
+      </div>
 
       {!connected && (
         <div
@@ -406,10 +696,10 @@ export function GameTable({
         </div>
       )}
 
-      {/* Floating Event Toast (Kills, House flips, Honor gained) */}
+      {/* Queued 4-second Kill / Honor Toast positioned under header so it never covers the prompt */}
       <EventToast toast={activeToast} />
 
-      {/* Main Responsive Table + Slim Desktop Recent Events Column */}
+      {/* Main Responsive Table + Side Panel (Laptop >=1024px & Tablet Landscape only) */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         <SeatTable
           players={view.players}
@@ -431,6 +721,12 @@ export function GameTable({
               connected={connected}
               actionPending={actionPending}
               selectedTargets={selectedTargets}
+              showNightRecap={showCenterNightRecap}
+              nightRecapEvents={lastCompletedNight.events}
+              onDismissNightRecap={() =>
+                setRecapDismissedRound(lastCompletedNight.round)
+              }
+              onOpenPhaseHelp={() => setPhaseHelpOpen(true)}
               onToggleTarget={handleSeatClick}
               onAction={onAction}
               onExplainCard={setExplainCard}
@@ -439,17 +735,23 @@ export function GameTable({
           }
         />
 
-        <DesktopRecentEventsColumn
-          log={view.log}
-          onOpenFullLog={() => setIntelOpen(true)}
-        />
+        {showSidePanel && (
+          <DesktopRecentEventsColumn
+            log={view.log}
+            compactTablet={isTabletLandscape}
+            onOpenFullLog={() => openDrawer('events')}
+          />
+        )}
       </div>
 
-      {/* Phone One-Line Latest Event Strip above Hand Tray */}
-      <MobileLatestEventStrip
-        log={view.log}
-        onOpenFullLog={() => setIntelOpen(true)}
-      />
+      {/* Recent-Events Strip above Hand Tray: 3 lines on phone, 2 lines on tablet portrait, NEVER on laptop */}
+      {!showSidePanel && (
+        <MobileRecentEventsStrip
+          log={view.log}
+          maxItems={isTabletPortrait ? 2 : 3}
+          onOpenFullLog={() => openDrawer('events')}
+        />
+      )}
 
       {/* Sticky Bottom Hand Tray */}
       <footer
@@ -457,7 +759,7 @@ export function GameTable({
         className="safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/90 px-3 pt-2 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md"
       >
         {self ? (
-          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-2.5 sm:gap-3">
             {/* Secret House + Private Honor Shurikens */}
             <div className="flex shrink-0 flex-col gap-1.5">
               <button
@@ -466,7 +768,7 @@ export function GameTable({
                   soundManager.play('house-flip');
                   setOwnHouseHidden((h) => !h);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs font-bold shadow-sm transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs font-bold shadow-sm transition sm:px-2.5 ${
                   self.houseInspectionLocked && !self.seenHouseCard
                     ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
                     : ownHouseHidden || !self.seenHouseCard
@@ -481,7 +783,7 @@ export function GameTable({
                   {self.houseInspectionLocked && !self.seenHouseCard
                     ? 'House: Covered'
                     : ownHouseHidden
-                      ? 'House: Hidden (tap)'
+                      ? 'House: Hidden'
                       : self.seenHouseCard
                         ? formatHouse(self.seenHouseCard)
                         : 'House: —'}
@@ -505,8 +807,13 @@ export function GameTable({
               </motion.div>
             </div>
 
-            {/* Hand cards (5:7 aspect ratio, tap any card to explain!) */}
-            <div className="flex items-center gap-2 overflow-x-auto py-0.5">
+            {/* Hand cards (>= 5.5rem on 360px phones; horizontal scroll with edge fade instead of shrinking) */}
+            <div
+              data-testid="hand-card-tray"
+              className={`flex min-w-0 items-center gap-2 overflow-x-auto px-2 py-0.5 ${
+                self.hand.length > 1 ? 'hand-scroll-fade' : ''
+              }`}
+            >
               {self.hand.length === 0 ? (
                 <span className="text-xs text-moon-dim">
                   No cards in hand
@@ -532,7 +839,9 @@ export function GameTable({
       </footer>
 
       <IntelDrawer
+        key={intelOpen ? `open-${intelInitialTab}` : 'closed'}
         open={intelOpen}
+        initialTab={intelInitialTab}
         onClose={() => setIntelOpen(false)}
         roundNumber={view.roundNumber}
         players={view.players}
@@ -540,6 +849,67 @@ export function GameTable({
         shapeshifterActed={self?.shapeshifterActedThisRound ?? false}
         log={view.log}
       />
+
+      <PhaseHelpModal
+        open={phaseHelpOpen}
+        view={view}
+        onClose={() => setPhaseHelpOpen(false)}
+      />
+
+      {/* Reopened "Last night" recap modal when viewed outside Dawn */}
+      {recapModalOpen && lastCompletedNight.events.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Last Night Recap"
+          data-testid="last-night-recap-modal"
+          onClick={() => setRecapModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-night-deep/80 p-3 backdrop-blur-sm sm:items-center"
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={(e) => e.stopPropagation()}
+            className="paper-panel paper-deckled w-full max-w-md space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-4 text-left"
+          >
+            <div className="relative flex items-center justify-between border-b border-night-rim/50 pb-2">
+              <div>
+                <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
+                  Round {lastCompletedNight.round} · Night Recap
+                </p>
+                <h2 className="font-brush text-xl text-moon-cream">Last Night</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecapModalOpen(false)}
+                className="btn-seal min-h-[40px] px-4 py-1 text-xs"
+              >
+                Got it
+              </button>
+            </div>
+            <ol className="relative max-h-[55dvh] space-y-1.5 overflow-y-auto pr-1 text-xs">
+              {lastCompletedNight.events.map((entry) => (
+                <li
+                  key={entry.id}
+                  className={`rounded-lg border px-2.5 py-1.5 leading-snug ${
+                    entry.isPrivate
+                      ? 'border-gold-seal/55 bg-night-slate/92 text-moon-cream'
+                      : 'border-night-rim/40 bg-night-deep/60 text-moon-muted'
+                  }`}
+                >
+                  {entry.isPrivate && (
+                    <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                      Private
+                    </span>
+                  )}
+                  <span>{formatCompactLog(entry)}</span>
+                </li>
+              ))}
+            </ol>
+          </motion.div>
+        </div>
+      )}
 
       <SeatNotesModal
         player={

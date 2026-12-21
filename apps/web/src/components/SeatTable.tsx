@@ -57,7 +57,7 @@ const DESKTOP_TIER_STYLES: Record<
     card: 'w-[8rem] lg:w-[10.75rem] 2xl:w-[14.5rem] p-1.5 lg:p-2 gap-1.5 lg:gap-2',
     standee: 'h-11 w-11 lg:h-14 lg:w-14 2xl:h-20 2xl:w-20',
     name: 'text-[0.68rem] lg:text-xs 2xl:text-sm',
-    centerBox: 'md:max-h-[60%] md:w-[min(14.25rem,38%)] lg:w-[min(24.5rem,40%)] 2xl:w-[min(32rem,45%)]',
+    centerBox: 'md:max-h-[60%] md:w-[min(15rem,40%)] lg:max-h-[60%] lg:w-[min(24.5rem,40%)] 2xl:w-[min(32rem,45%)]',
   },
   crowded: {
     card: 'w-[7.25rem] lg:w-[9.5rem] 2xl:w-[12.25rem] p-1 lg:p-1.5 gap-1.5',

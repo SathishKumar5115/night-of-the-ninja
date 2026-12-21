@@ -1,8 +1,11 @@
+import { useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import type {
   PlayerKnowledgeEntry,
   PublicLogEntry,
   PublicPlayerView,
 } from '@notn/shared';
+import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { formatCardLabel, formatHouse } from '../lib/theme.js';
 
 interface IntelDrawerProps {
@@ -13,6 +16,7 @@ interface IntelDrawerProps {
   knowledge: PlayerKnowledgeEntry[];
   shapeshifterActed: boolean;
   log: PublicLogEntry[];
+  initialTab?: 'events' | 'intel';
 }
 
 function playerName(players: PublicPlayerView[], id: string): string {
@@ -97,14 +101,204 @@ export function IntelDrawer({
   knowledge,
   shapeshifterActed,
   log,
+  initialTab = 'events',
 }: IntelDrawerProps) {
+  const isPhone = useMediaQuery('(max-width: 767px)');
+  const [activeTab, setActiveTab] = useState<'events' | 'intel'>(initialTab);
+  const [expanded, setExpanded] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
+
   if (!open) return null;
 
+  const renderIntelList = () => (
+    <section>
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-gold-bright">
+          Your Round Intel {roundNumber > 0 ? `(R${roundNumber})` : ''}
+        </h3>
+        {shapeshifterActed && (
+          <span className="rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.62rem] font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
+            Shapeshifter acted!
+          </span>
+        )}
+      </div>
+
+      {knowledge.length === 0 ? (
+        <p className="mt-2 text-xs text-moon-dim">
+          No private peeks this round yet.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1.5">
+          {knowledge.map((k) => {
+            const formatted = formatKnowledge(k, players);
+            return (
+              <li
+                key={k.id}
+                className="paper-sheet rounded-lg border border-gold-seal/45 px-2.5 py-2 text-xs text-moon-cream"
+              >
+                <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                  Private
+                </span>
+                <span>{formatted.text}</span>
+                {formatted.staleAfterSwap && (
+                  <span className="ml-1.5 inline-block rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.58rem] font-semibold text-moon-cream">
+                    seen before a swap
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+
+  const renderEventsList = () => (
+    <section>
+      <h3 className="text-xs font-bold uppercase tracking-wider text-moon-dim">
+        Table Log
+      </h3>
+      <ul className="mt-2 space-y-1.5">
+        {[...log].reverse().map((entry) => (
+          <li
+            key={entry.id}
+            className={`rounded-lg px-2.5 py-1.5 text-xs ${
+              entry.isPrivate
+                ? 'border border-gold-seal/45 bg-night-slate/90 text-moon-cream'
+                : 'border border-night-rim/35 bg-night-deep/55 text-moon-muted'
+            }`}
+          >
+            {entry.round > 0 && (
+              <span className="mr-1.5 rounded bg-night-indigo/90 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-moon-dim">
+                R{entry.round}
+              </span>
+            )}
+            {entry.isPrivate && (
+              <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase text-gold-bright">
+                Private
+              </span>
+            )}
+            {entry.text}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
+  // Phone: draggable bottom sheet (half / full height, swipe down to close, Events & My intel tabs)
+  if (isPhone) {
+    const handleDragStart = (clientY: number) => {
+      dragStartYRef.current = clientY;
+    };
+    const handleDragEnd = (clientY: number) => {
+      const startY = dragStartYRef.current;
+      dragStartYRef.current = null;
+      if (startY === null) return;
+      const deltaY = clientY - startY;
+      if (deltaY < -40) {
+        setExpanded(true);
+      } else if (deltaY > 55) {
+        if (expanded) {
+          setExpanded(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Private Intel and Event Log"
+        data-testid="intel-bottom-sheet"
+        onClick={onClose}
+        className="fixed inset-0 z-50 flex items-end bg-night-deep/75 backdrop-blur-xs"
+      >
+        <motion.div
+          initial={{ y: '100%' }}
+          animate={{ y: 0 }}
+          transition={{ duration: 0.22, ease: 'easeOut' }}
+          onClick={(e) => e.stopPropagation()}
+          className={`paper-panel flex w-full flex-col rounded-t-2xl border-t-2 border-gold-seal/60 transition-[height] duration-200 ${
+            expanded ? 'h-[92dvh]' : 'h-[56dvh]'
+          }`}
+        >
+          {/* Draggable handle */}
+          <div
+            onTouchStart={(e) => {
+              const y = e.touches[0]?.clientY;
+              if (y !== undefined) handleDragStart(y);
+            }}
+            onTouchEnd={(e) => {
+              const y = e.changedTouches[0]?.clientY;
+              if (y !== undefined) handleDragEnd(y);
+            }}
+            onClick={() => setExpanded((e) => !e)}
+            className="flex cursor-ns-resize flex-col items-center gap-1 pt-2.5 pb-1.5"
+          >
+            <span className="h-1.5 w-12 rounded-full bg-night-rim/80" />
+            <span className="text-[0.58rem] font-semibold uppercase tracking-widest text-moon-dim">
+              {expanded ? 'Swipe down for half' : 'Drag up for full · down to close'}
+            </span>
+          </div>
+
+          {/* Tabs: Events & My intel + Close */}
+          <div className="relative flex items-center justify-between gap-2 border-b border-night-rim/50 px-3 pb-2">
+            <div role="tablist" className="flex items-center gap-1.5">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'events'}
+                data-testid="intel-tab-events"
+                onClick={() => setActiveTab('events')}
+                className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold transition ${
+                  activeTab === 'events'
+                    ? 'btn-seal'
+                    : 'btn-tab'
+                }`}
+              >
+                Events ({log.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'intel'}
+                data-testid="intel-tab-intel"
+                onClick={() => setActiveTab('intel')}
+                className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold transition ${
+                  activeTab === 'intel'
+                    ? 'btn-seal'
+                    : 'btn-tab'
+                }`}
+              >
+                My intel ({knowledge.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-tab min-h-[36px] px-2.5 py-1 text-xs"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="relative min-h-0 flex-1 overflow-y-auto p-3.5 safe-bottom">
+            {activeTab === 'events' ? renderEventsList() : renderIntelList()}
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
+  // Tablet / Laptop: right-side drawer
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Private Intel and Event Log"
+      data-testid="intel-drawer"
       onClick={onClose}
       className="fixed inset-0 z-50 flex justify-end bg-night-deep/75 backdrop-blur-xs"
     >
@@ -114,7 +308,7 @@ export function IntelDrawer({
       >
         <div className="relative flex items-center justify-between border-b border-night-rim/50 px-4 py-3">
           <h2 className="font-brush text-base text-gold-bright">
-            Private Intel & Event Log
+            Private Intel &amp; Event Log
           </h2>
           <button
             type="button"
@@ -126,76 +320,8 @@ export function IntelDrawer({
         </div>
 
         <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-          <section>
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-gold-bright">
-                Your Round Intel {roundNumber > 0 ? `(R${roundNumber})` : ''}
-              </h3>
-              {shapeshifterActed && (
-                <span className="rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.62rem] font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
-                  Shapeshifter acted!
-                </span>
-              )}
-            </div>
-
-            {knowledge.length === 0 ? (
-              <p className="mt-2 text-xs text-moon-dim">
-                No private peeks this round yet.
-              </p>
-            ) : (
-              <ul className="mt-2 space-y-1.5">
-                {knowledge.map((k) => {
-                  const formatted = formatKnowledge(k, players);
-                  return (
-                    <li
-                      key={k.id}
-                      className="paper-sheet rounded-lg border border-gold-seal/45 px-2.5 py-2 text-xs text-moon-cream"
-                    >
-                      <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                        Private
-                      </span>
-                      <span>{formatted.text}</span>
-                      {formatted.staleAfterSwap && (
-                        <span className="ml-1.5 inline-block rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.58rem] font-semibold text-moon-cream">
-                          seen before a swap
-                        </span>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          <section>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-moon-dim">
-              Table Log
-            </h3>
-            <ul className="mt-2 space-y-1.5">
-              {[...log].reverse().map((entry) => (
-                <li
-                  key={entry.id}
-                  className={`rounded-lg px-2.5 py-1.5 text-xs ${
-                    entry.isPrivate
-                      ? 'border border-gold-seal/45 bg-night-slate/90 text-moon-cream'
-                      : 'border border-night-rim/35 bg-night-deep/55 text-moon-muted'
-                  }`}
-                >
-                  {entry.round > 0 && (
-                    <span className="mr-1.5 rounded bg-night-indigo/90 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-moon-dim">
-                      R{entry.round}
-                    </span>
-                  )}
-                  {entry.isPrivate && (
-                    <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase text-gold-bright">
-                      Private
-                    </span>
-                  )}
-                  {entry.text}
-                </li>
-              ))}
-            </ul>
-          </section>
+          {renderIntelList()}
+          {renderEventsList()}
         </div>
       </div>
     </div>

@@ -1089,4 +1089,198 @@ describe('RoomHost Server Integration', () => {
     expect(s2.latestView!.phase).toBe('HOUSE_VIEW');
     expect(s2.latestView!.stepId).toBe(s1.latestView!.stepId);
   });
+
+  describe('Durable Object alarm discipline (free-plan request budget)', () => {
+    it('an idle empty room schedules one cleanup alarm and makes 0 alarm calls after expiring', async () => {
+      let clock = 1_000_000;
+      const setAlarmHistory: number[] = [];
+      let deleteAlarmCount = 0;
+      const base = new InMemoryDurableStorage();
+      const trackedStorage: RoomStorageAdapter = {
+        get: (k) => base.get(k),
+        put: (k, v) => base.put(k, v),
+        setAlarm: async (ts) => {
+          setAlarmHistory.push(ts);
+          await base.setAlarm(ts);
+        },
+        deleteAlarm: async () => {
+          deleteAlarmCount++;
+          await base.deleteAlarm();
+        },
+      };
+
+      const host = new RoomHost({
+        roomCode: 'IDLE',
+        storage: trackedStorage,
+        getConnections: () => [],
+        now: () => clock,
+        emptyLobbyExpireMs: 15 * 60_000,
+      });
+
+      await host.markCreated();
+      expect(setAlarmHistory).toEqual([clock + 15 * 60_000]);
+      expect(base.alarmAt).toBe(clock + 15 * 60_000);
+
+      // Advance clock to expiry and run alarm once
+      clock += 15 * 60_000;
+      await host.onAlarm();
+
+      expect(host.getLifecycleForTest().status).toBe('EXPIRED');
+      expect(base.alarmAt).toBeNull();
+      expect(setAlarmHistory).toHaveLength(1); // zero further setAlarm calls
+      expect(deleteAlarmCount).toBe(1);
+
+      // Any spurious follow-up alarm after EXPIRED deletes alarm and never reschedules
+      clock += 60_000;
+      await host.onAlarm();
+      expect(base.alarmAt).toBeNull();
+      expect(setAlarmHistory).toHaveLength(1);
+    });
+
+    it('an alarm whose expireAt or deadline has passed never re-schedules itself in the past', async () => {
+      // Case A: expireAt <= now while an active socket exists
+      {
+        let clock = 1_000_000;
+        const pastCalls: number[] = [];
+        const base = new InMemoryDurableStorage();
+        const trackedStorage: RoomStorageAdapter = {
+          get: (k) => base.get(k),
+          put: (k, v) => base.put(k, v),
+          setAlarm: async (ts) => {
+            if (ts <= clock) pastCalls.push(ts);
+            await base.setAlarm(ts);
+          },
+          deleteAlarm: () => base.deleteAlarm(),
+        };
+        const conns: MockSocket[] = [];
+        const host = new RoomHost({
+          roomCode: 'EXPA',
+          storage: trackedStorage,
+          getConnections: () => conns,
+          now: () => clock,
+          emptyLobbyExpireMs: 15 * 60_000,
+        });
+
+        await host.markCreated(); // sets expireAt = 1_900_000
+        // Simulate a socket with sessionToken attached while expireAt is still set
+        const staleSock = new MockSocket('c1');
+        staleSock.setMeta({ playerId: 'p-1', sessionToken: 'tok-1', guestName: null });
+        conns.push(staleSock);
+
+        clock = 1_900_000;
+        await host.onAlarm();
+
+        expect(pastCalls).toEqual([]);
+        expect(base.alarmAt).toBeNull();
+        expect(host.getLifecycleForTest().expireAt).toBeNull();
+      }
+
+      // Case B: state.deadline <= now while ADVANCE_TIMEOUT fails (NO_ACTIVE_TIMER in LOBBY)
+      {
+        let clock = 1_000_000;
+        const pastCalls: number[] = [];
+        const base = new InMemoryDurableStorage();
+        const trackedStorage: RoomStorageAdapter = {
+          get: (k) => base.get(k),
+          put: (k, v) => base.put(k, v),
+          setAlarm: async (ts) => {
+            if (ts <= clock) pastCalls.push(ts);
+            await base.setAlarm(ts);
+          },
+          deleteAlarm: () => base.deleteAlarm(),
+        };
+        const host = new RoomHost({
+          roomCode: 'DEAD',
+          storage: trackedStorage,
+          getConnections: () => [],
+          now: () => clock,
+        });
+
+        await host.ensureLoaded();
+        host.getAuthoritativeState().deadline = 1_005_000;
+        clock = 1_005_000;
+        await host.onAlarm();
+
+        expect(pastCalls).toEqual([]);
+        expect(base.alarmAt).toBeNull();
+        expect(host.getAuthoritativeState().deadline).toBeNull();
+      }
+    });
+
+    it('a running game schedules alarms strictly at real future deadlines only', async () => {
+      const harness = new TestRoomHarness('REAL', 404);
+      const scheduled: Array<{ setAt: number; alarmTs: number }> = [];
+      const origSetAlarm = harness.storage.setAlarm.bind(harness.storage);
+      harness.storage.setAlarm = async (ts: number) => {
+        scheduled.push({ setAt: harness.clock, alarmTs: ts });
+        await origSetAlarm(ts);
+      };
+
+      const s1 = await harness.connect('tok-1', 'Kenji');
+      const s2 = await harness.connect('tok-2', 'Aiko');
+      const s3 = await harness.connect('tok-3', 'Ren');
+      const s4 = await harness.connect('tok-4', 'Sora');
+      await harness.readyAll([s1, s2, s3, s4]);
+
+      // In lobby with connected players, zero alarms are scheduled
+      expect(scheduled).toEqual([]);
+
+      await harness.sendAction(s1, {
+        type: 'START_GAME',
+        playerId: s1.playerId!,
+        stepId: s1.latestView!.stepId,
+      });
+
+      // Advance through HOUSE_VIEW -> DRAFT_PICK_1 -> DRAFT_PICK_2 -> NIGHT_SPY ANNOUNCE via alarms
+      for (let i = 0; i < 4; i++) {
+        const expectedDeadline = harness.host.getAuthoritativeState().deadline;
+        expect(expectedDeadline).not.toBeNull();
+        expect(harness.storage.alarmAt).toBe(expectedDeadline);
+        expect(expectedDeadline!).toBeGreaterThan(harness.clock);
+        await harness.triggerAlarm();
+      }
+
+      // Every alarm ever scheduled was strictly in the future
+      for (const entry of scheduled) {
+        expect(entry.alarmTs).toBeGreaterThan(entry.setAt);
+      }
+    });
+
+    it('safety guard: trips and deletes alarm if onAlarm runs more than 5 times in 10 seconds', async () => {
+      let clock = 1_000_000;
+      let deleteCount = 0;
+      const base = new InMemoryDurableStorage();
+      const trackedStorage: RoomStorageAdapter = {
+        get: (k) => base.get(k),
+        put: (k, v) => base.put(k, v),
+        setAlarm: (ts) => base.setAlarm(ts),
+        deleteAlarm: async () => {
+          deleteCount++;
+          await base.deleteAlarm();
+        },
+      };
+
+      const host = new RoomHost({
+        roomCode: 'SAFE',
+        storage: trackedStorage,
+        getConnections: () => [],
+        now: () => clock,
+        emptyLobbyExpireMs: 60_000,
+      });
+      await host.markCreated();
+
+      // Simulate 5 early wakes within 10s (alarm still kept because expireAt is in the future)
+      for (let i = 0; i < 5; i++) {
+        clock += 500;
+        await host.onAlarm();
+        expect(base.alarmAt).not.toBeNull();
+      }
+
+      // 6th alarm within 10 seconds trips the safety circuit breaker and deletes the alarm
+      clock += 500;
+      await host.onAlarm();
+      expect(base.alarmAt).toBeNull();
+      expect(deleteCount).toBeGreaterThanOrEqual(1);
+    });
+  });
 });

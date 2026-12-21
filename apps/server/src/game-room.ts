@@ -72,6 +72,14 @@ export class GameRoom extends Server<Env> {
   }
 
   async onStart(): Promise<void> {
+    if (
+      typeof WebSocketRequestResponsePair !== 'undefined' &&
+      typeof this.ctx.setWebSocketAutoResponse === 'function'
+    ) {
+      this.ctx.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair('ping', 'pong'),
+      );
+    }
     await this.getHost().ensureLoaded();
   }
 

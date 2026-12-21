@@ -311,14 +311,29 @@ export function getDemoFixture(screen: string): DemoFixture | null {
         playerId: 'p-1',
         view: {
           ...base,
-          phase: 'NIGHT_SPY',
+          phase: 'NIGHT_TRICKSTER',
           nightStep: 'DECLARE',
+          self: {
+            ...base.self!,
+            hand: [
+              DEMO_CARDS.shapeshifter!,
+              {
+                id: 'spirit_merchant-4',
+                kind: 'SPIRIT_MERCHANT',
+                category: 'TRICKSTER',
+                name: 'Spirit Merchant',
+                initiative: 4,
+                description:
+                  "Look at another player's HONOR token or HOUSE card. You may swap one HONOR token with them.",
+              },
+            ],
+          },
           submissionProgress: { submitted: 4, total: 7 },
           prompt: {
             kind: 'DECLARE_PHASE',
             canAct: true,
             alreadyDeclared: false,
-            matchingCardIds: ['spy-2'],
+            matchingCardIds: ['shapeshifter-1', 'spirit_merchant-4'],
           },
         },
       };
@@ -383,6 +398,33 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           ...base,
           phase: 'HOUSE_REVEAL',
           players: revealPlayers,
+          log: [
+            ...base.log,
+            {
+              id: 'log-5',
+              round: 2,
+              phase: 'NIGHT_TRICKSTER',
+              timestamp: Date.now() - 2_800,
+              text: 'Ren (Judge) killed Sora!',
+              isPrivate: false,
+            },
+            {
+              id: 'log-6',
+              round: 2,
+              phase: 'NIGHT_SHINOBI',
+              timestamp: Date.now() - 2_000,
+              text: 'Aiko was killed by Kenji (Shinobi #3).',
+              isPrivate: false,
+            },
+            {
+              id: 'log-7',
+              round: 2,
+              phase: 'SCORING',
+              timestamp: Date.now() - 1_000,
+              text: 'Honor tokens awarded to: Kenji, Sora, Yuki, Hana.',
+              isPrivate: false,
+            },
+          ],
           lastRoundSummary: {
             roundNumber: 2,
             winningHouse: 'LOTUS',

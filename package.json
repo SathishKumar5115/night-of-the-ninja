@@ -8,6 +8,7 @@
     "apps/*"
   ],
   "scripts": {
+    "dev": "node scripts/dev.mjs",
     "dev:server": "npm --workspace @notn/server run dev",
     "dev:web": "npm --workspace @notn/web run dev",
     "build": "npm --workspace @notn/web run build",

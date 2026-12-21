@@ -1,11 +1,56 @@
-import type { PublicLogEntry } from '@notn/shared';
+import type { GamePhase, PublicLogEntry } from '@notn/shared';
 
 export interface ToastNotice {
   id: string;
-  kind: 'KILL' | 'HOUSE_FLIP' | 'HONOR';
+  kind: 'KILL' | 'HONOR';
   label: string;
   text: string;
   isPrivate: boolean;
+}
+
+export type LogEventTone = 'KILL' | 'HONOR' | 'PRIVATE' | 'NEUTRAL';
+
+/**
+ * Classifies a log entry's tone for the 3px left accent edge on desktop side panel.
+ */
+export function classifyLogTone(entry: PublicLogEntry): LogEventTone {
+  const t = entry.text;
+  if (
+    t.includes('was killed') ||
+    t.includes('(Judge) killed') ||
+    t.includes('revealed Mirror Monk!') ||
+    t.includes('revealed Martyr!')
+  ) {
+    return 'KILL';
+  }
+  if (
+    t.startsWith('You drew a ') ||
+    t.startsWith('Honor tokens awarded to:') ||
+    t.includes('wins the round') ||
+    t.includes('Wins!') ||
+    entry.phase === 'SCORING'
+  ) {
+    return 'HONOR';
+  }
+  if (entry.isPrivate) {
+    return 'PRIVATE';
+  }
+  return 'NEUTRAL';
+}
+
+export function getLogGroupLabel(round: number, phase: GamePhase): string {
+  const roundPrefix = round > 0 ? `Round ${round}` : 'Lobby';
+  if (phase.startsWith('NIGHT_')) return `${roundPrefix} · Night`;
+  if (phase === 'HOUSE_REVEAL' || phase === 'SCORING' || phase === 'GAME_OVER') {
+    return `${roundPrefix} · Dawn`;
+  }
+  if (phase === 'DRAFT_PICK_1' || phase === 'DRAFT_PICK_2') {
+    return `${roundPrefix} · Draft`;
+  }
+  if (phase === 'HOUSE_VIEW') {
+    return `${roundPrefix} · Setup`;
+  }
+  return roundPrefix;
 }
 
 /**
@@ -87,7 +132,7 @@ export function formatCompactLog(entry: PublicLogEntry): string {
 }
 
 /**
- * Classifies high-signal events (Kills, House flips, Honor gained) into short toasts.
+ * Classifies high-signal events (Kills and Honor ONLY) into queued 4-second toasts.
  */
 export function classifyToastEvent(entry: PublicLogEntry): ToastNotice | null {
   const t = entry.text;
@@ -103,21 +148,6 @@ export function classifyToastEvent(entry: PublicLogEntry): ToastNotice | null {
       id: entry.id,
       kind: 'KILL',
       label: 'Elimination',
-      text: formatCompactLog(entry),
-      isPrivate: entry.isPrivate,
-    };
-  }
-
-  // Public House flips (Thief, Judge, Troublemaker, Mastermind)
-  if (
-    t.includes('revealed their House:') ||
-    (t.includes('(Troublemaker) revealed') && t.includes("'s House:")) ||
-    t.includes('revealed Mastermind')
-  ) {
-    return {
-      id: entry.id,
-      kind: 'HOUSE_FLIP',
-      label: 'House Flipped',
       text: formatCompactLog(entry),
       isPrivate: entry.isPrivate,
     };

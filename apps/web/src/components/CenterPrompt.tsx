@@ -14,6 +14,8 @@ import {
   phaseToCategory,
 } from '../lib/theme.js';
 import { soundManager } from '../lib/audio.js';
+import { formatCompactLog } from '../lib/log-format.js';
+import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { HouseCardFrame, NinjaCardFrame } from './CardFrame.js';
 import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
 
@@ -25,10 +27,27 @@ interface CenterPromptProps {
   connected?: boolean;
   actionPending?: boolean;
   selectedTargets: string[];
+  showNightRecap?: boolean;
+  nightRecapEvents?: PlayerGameView['log'];
+  onDismissNightRecap?: () => void;
+  onOpenPhaseHelp: () => void;
   onToggleTarget: (targetId: string) => void;
   onAction: (action: GameAction) => boolean | void;
   onExplainCard: (card: NinjaCard) => void;
   onReturnHome: () => void;
+}
+
+function WhatDoIDoButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="what-do-i-do-btn"
+      onClick={onClick}
+      className="btn-tab btn-tab-gold min-h-[44px] border-gold-seal/80 px-3.5 py-2 text-xs font-bold text-gold-bright"
+    >
+      What do I do?
+    </button>
+  );
 }
 
 function nameOf(players: PublicPlayerView[], id: string): string {
@@ -57,11 +76,16 @@ export function CenterPrompt({
   connected = true,
   actionPending = false,
   selectedTargets,
+  showNightRecap = false,
+  nightRecapEvents = [],
+  onDismissNightRecap,
+  onOpenPhaseHelp,
   onToggleTarget,
   onAction,
   onExplainCard,
   onReturnHome,
 }: CenterPromptProps) {
+  const isPhone = useMediaQuery('(max-width: 767px)');
   const [houseCovered, setHouseCovered] = useState(false);
   const [selectedDeclareIds, setSelectedDeclareIds] = useState<string[]>([]);
   const [smTargetId, setSmTargetId] = useState<string | null>(null);
@@ -205,8 +229,64 @@ export function CenterPrompt({
       );
     }
 
-    // HOUSE REVEAL & SCORING
+    // HOUSE REVEAL & SCORING (with "Last night" recap card on every screen size)
     if (view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING') {
+      if (showNightRecap && nightRecapEvents.length > 0) {
+        return (
+          <div
+            data-testid="last-night-recap-card"
+            className="paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-4 text-left backdrop-blur-md"
+          >
+            <div className="relative flex items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
+              <div>
+                <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
+                  Round {view.roundNumber} · Dawn Recap
+                </p>
+                <h2 className="font-brush text-xl text-moon-cream">
+                  Last Night
+                </h2>
+              </div>
+              {secondsLeft !== null && (
+                <span className="text-[0.68rem] font-semibold text-moon-dim">
+                  {secondsLeft}s
+                </span>
+              )}
+            </div>
+
+            <ol className="relative max-h-[24dvh] space-y-1.5 overflow-y-auto pr-1 text-xs md:max-h-[145px]">
+              {nightRecapEvents.map((entry) => (
+                <li
+                  key={entry.id}
+                  className={`rounded-lg border px-2.5 py-1.5 leading-snug ${
+                    entry.isPrivate
+                      ? 'border-gold-seal/55 bg-night-slate/92 text-moon-cream'
+                      : 'border-night-rim/40 bg-night-deep/60 text-moon-muted'
+                  }`}
+                >
+                  {entry.isPrivate && (
+                    <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                      Private
+                    </span>
+                  )}
+                  <span>{formatCompactLog(entry)}</span>
+                </li>
+              ))}
+            </ol>
+
+            <div className="relative flex items-center justify-center pt-1">
+              <button
+                type="button"
+                data-testid="dismiss-recap-btn"
+                onClick={onDismissNightRecap}
+                className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       const summary = view.lastRoundSummary;
       const revealedEntries = summary
         ? Object.entries(summary.revealedHouses)
@@ -312,27 +392,30 @@ export function CenterPrompt({
                   setHouseCovered((c) => !c);
                 }}
               />
-              <button
-                type="button"
-                disabled={prompt.ready || isLocked}
-                onClick={() =>
-                  dispatchAction(
-                    {
-                      type: 'READY_HOUSE_VIEW',
-                      playerId: playerId!,
-                      stepId,
-                    },
-                    'card-play',
-                  )
-                }
-                className="btn-seal relative px-6 py-2 text-sm"
-              >
-                {prompt.ready
-                  ? 'Ready · Waiting for others…'
-                  : isLocked
-                    ? 'Confirming…'
-                    : 'Ready for Draft'}
-              </button>
+              <div className="relative flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={prompt.ready || isLocked}
+                  onClick={() =>
+                    dispatchAction(
+                      {
+                        type: 'READY_HOUSE_VIEW',
+                        playerId: playerId!,
+                        stepId,
+                      },
+                      'card-play',
+                    )
+                  }
+                  className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+                >
+                  {prompt.ready
+                    ? 'Ready · Waiting for others…'
+                    : isLocked
+                      ? 'Confirming…'
+                      : 'Ready for Draft'}
+                </button>
+                <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+              </div>
             </>
           ) : (
             <p className="relative text-xs text-moon-muted">
@@ -383,30 +466,49 @@ export function CenterPrompt({
               initial={{ opacity: 0, x: 24 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.28, ease: 'easeOut' }}
-              className="relative flex flex-wrap items-center justify-center gap-2.5"
+              data-testid="draft-card-row"
+              className={
+                isPhone
+                  ? 'relative -mx-2 flex snap-x snap-mandatory items-center gap-3 overflow-x-auto px-4 py-1'
+                  : 'relative flex flex-wrap items-center justify-center gap-2.5'
+              }
             >
               {pack.map((card) => (
-                <NinjaCardFrame
+                <div
                   key={card.id}
-                  card={card}
-                  size="md"
-                  disabled={isLocked}
-                  onClick={() =>
-                    dispatchAction(
-                      {
-                        type: 'DRAFT_PICK',
-                        playerId: playerId!,
-                        cardId: card.id,
-                        stepId,
-                      },
-                      'card-deal',
-                    )
-                  }
-                  onExplain={onExplainCard}
-                />
+                  className={isPhone ? 'snap-center shrink-0' : 'shrink-0'}
+                >
+                  <NinjaCardFrame
+                    card={card}
+                    size={isPhone ? 'lg' : 'md'}
+                    disabled={isLocked}
+                    onClick={() =>
+                      dispatchAction(
+                        {
+                          type: 'DRAFT_PICK',
+                          playerId: playerId!,
+                          cardId: card.id,
+                          stepId,
+                        },
+                        'card-deal',
+                      )
+                    }
+                    onExplain={onExplainCard}
+                  />
+                </div>
               ))}
             </motion.div>
           )}
+
+          {isPhone && !prompt.alreadyPicked && pack.length > 1 && (
+            <p className="relative text-[0.65rem] text-moon-dim">
+              Swipe cards to read · Tap a card to keep it
+            </p>
+          )}
+
+          <div className="relative flex justify-center">
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+          </div>
 
           {self && self.hand.length > 0 && (
             <p className="relative text-[0.7rem] text-moon-muted">
@@ -469,7 +571,7 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled space-y-2.5 overflow-hidden rounded-2xl border-2 p-3.5 text-center backdrop-blur-md ${
+          className={`paper-panel paper-deckled space-y-2 overflow-hidden rounded-2xl border-2 p-3 text-center backdrop-blur-md ${
             style ? style.border : 'border-night-rim'
           } ${turnFrameClass}`}
         >
@@ -491,16 +593,27 @@ export function CenterPrompt({
           {prompt.canAct && !prompt.alreadyDeclared && (
             <>
               {matchingCards.length > 0 ? (
-                <div className="relative flex flex-wrap justify-center gap-2.5">
+                <div
+                  data-testid="declare-card-row"
+                  className={
+                    isPhone
+                      ? 'relative -mx-2 flex snap-x snap-mandatory items-center justify-start gap-3 overflow-x-auto px-4 py-1'
+                      : 'relative flex flex-wrap justify-center gap-2.5'
+                  }
+                >
                   {matchingCards.map((card) => (
-                    <NinjaCardFrame
+                    <div
                       key={card.id}
-                      card={card}
-                      size="md"
-                      selected={selectedDeclareIds.includes(card.id)}
-                      onClick={() => toggleCard(card.id)}
-                      onExplain={onExplainCard}
-                    />
+                      className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
+                    >
+                      <NinjaCardFrame
+                        card={card}
+                        size={isPhone ? 'lg' : 'md'}
+                        selected={selectedDeclareIds.includes(card.id)}
+                        onClick={() => toggleCard(card.id)}
+                        onExplain={onExplainCard}
+                      />
+                    </div>
                   ))}
                 </div>
               ) : (
@@ -509,7 +622,7 @@ export function CenterPrompt({
                 </p>
               )}
 
-              <div className="relative flex flex-wrap justify-center gap-2 pt-1">
+              <div className="relative flex flex-wrap items-center justify-center gap-2 pt-1">
                 {matchingCards.length > 0 && selectedDeclareIds.length > 0 && (
                   <button
                     type="button"
@@ -525,7 +638,7 @@ export function CenterPrompt({
                         'card-play',
                       )
                     }
-                    className="btn-seal px-5 py-2 text-sm"
+                    className="btn-seal min-h-[44px] px-5 py-2 text-sm"
                   >
                     Play Selected ({selectedDeclareIds.length})
                   </button>
@@ -544,10 +657,11 @@ export function CenterPrompt({
                       'card-deal',
                     )
                   }
-                  className="btn-tab px-5 py-2 text-sm"
+                  className="btn-tab min-h-[44px] px-5 py-2 text-sm"
                 >
                   Pass
                 </button>
+                <WhatDoIDoButton onClick={onOpenPhaseHelp} />
               </div>
             </>
           )}
@@ -643,45 +757,58 @@ export function CenterPrompt({
           </div>
 
           {reactCards.length > 0 && (
-            <div className="relative flex flex-wrap justify-center gap-2.5">
+            <div
+              className={
+                isPhone
+                  ? 'relative -mx-2 flex snap-x snap-mandatory items-center justify-start gap-3 overflow-x-auto px-4 py-1'
+                  : 'relative flex flex-wrap justify-center gap-2.5'
+              }
+            >
               {reactCards.map((card) => (
-                <NinjaCardFrame
+                <div
                   key={card.id}
-                  card={card}
-                  size="md"
-                  disabled={isLocked}
-                  onClick={() =>
-                    dispatchAction(
-                      {
-                        type: 'REACT_TO_KILL',
-                        playerId: playerId!,
-                        cardId: card.id,
-                        stepId,
-                      },
-                      'card-play',
-                    )
-                  }
-                  onExplain={onExplainCard}
-                />
+                  className={isPhone ? 'snap-center shrink-0 mx-auto' : 'shrink-0'}
+                >
+                  <NinjaCardFrame
+                    card={card}
+                    size={isPhone ? 'lg' : 'md'}
+                    disabled={isLocked}
+                    onClick={() =>
+                      dispatchAction(
+                        {
+                          type: 'REACT_TO_KILL',
+                          playerId: playerId!,
+                          cardId: card.id,
+                          stepId,
+                        },
+                        'card-play',
+                      )
+                    }
+                    onExplain={onExplainCard}
+                  />
+                </div>
               ))}
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={isLocked}
-            onClick={() =>
-              dispatchAction({
-                type: 'REACT_TO_KILL',
-                playerId: playerId!,
-                cardId: null,
-                stepId,
-              })
-            }
-            className="btn-seal-crimson relative px-5 py-2 text-sm"
-          >
-            {reactCards.length > 0 ? 'Do Not React (Die)' : 'Accept Fate'}
-          </button>
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={isLocked}
+              onClick={() =>
+                dispatchAction({
+                  type: 'REACT_TO_KILL',
+                  playerId: playerId!,
+                  cardId: null,
+                  stepId,
+                })
+              }
+              className="btn-seal-crimson min-h-[44px] px-5 py-2 text-sm"
+            >
+              {reactCards.length > 0 ? 'Do Not React (Die)' : 'Accept Fate'}
+            </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+          </div>
         </div>
       );
     }
@@ -720,12 +847,15 @@ export function CenterPrompt({
                     'card-play',
                   )
                 }
-                className="btn-tab btn-tab-gold px-3 py-2 text-xs"
+                className="btn-tab btn-tab-gold min-h-[44px] px-3 py-2 text-xs"
               >
                 {nameOf(view.players, tid)}
                 {tid === playerId ? ' (You)' : ''}
               </button>
             ))}
+          </div>
+          <div className="relative flex justify-center">
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
           </div>
         </div>
       );
@@ -761,25 +891,28 @@ export function CenterPrompt({
               );
             })}
           </div>
-          <button
-            type="button"
-            disabled={selectedTargets.length !== 2 || isLocked}
-            onClick={() =>
-              dispatchAction(
-                {
-                  type: 'SELECT_TWO_TARGETS',
-                  playerId: playerId!,
-                  targetAId: selectedTargets[0]!,
-                  targetBId: selectedTargets[1]!,
-                  stepId,
-                },
-                'house-flip',
-              )
-            }
-            className="btn-seal relative px-5 py-2 text-xs"
-          >
-            Inspect Both Houses
-          </button>
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={selectedTargets.length !== 2 || isLocked}
+              onClick={() =>
+                dispatchAction(
+                  {
+                    type: 'SELECT_TWO_TARGETS',
+                    playerId: playerId!,
+                    targetAId: selectedTargets[0]!,
+                    targetBId: selectedTargets[1]!,
+                    stepId,
+                  },
+                  'house-flip',
+                )
+              }
+              className="btn-seal min-h-[44px] px-5 py-2 text-xs"
+            >
+              Inspect Both Houses
+            </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+          </div>
         </div>
       );
     }
@@ -809,7 +942,7 @@ export function CenterPrompt({
               <HouseCardFrame card={prompt.houseB} size="sm" />
             </div>
           </div>
-          <div className="relative flex justify-center gap-2">
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               disabled={isLocked}
@@ -819,7 +952,7 @@ export function CenterPrompt({
                   'house-flip',
                 )
               }
-              className="btn-seal-crimson px-4 py-2 text-xs"
+              className="btn-seal-crimson min-h-[44px] px-4 py-2 text-xs"
             >
               Swap Houses
             </button>
@@ -832,10 +965,11 @@ export function CenterPrompt({
                   'card-deal',
                 )
               }
-              className="btn-tab px-4 py-2 text-xs"
+              className="btn-tab min-h-[44px] px-4 py-2 text-xs"
             >
               Keep As-Is
             </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
           </div>
         </div>
       );
@@ -858,20 +992,27 @@ export function CenterPrompt({
           <h2 className="font-brush relative text-lg text-moon-cream">
             Pick 1 discarded card to play now or keep
           </h2>
-          <div className="relative flex flex-wrap justify-center gap-2.5">
+          <div
+            className={
+              isPhone
+                ? 'relative -mx-2 flex snap-x snap-mandatory items-center justify-start gap-3 overflow-x-auto px-4 py-1'
+                : 'relative flex flex-wrap justify-center gap-2.5'
+            }
+          >
             {prompt.offeredCards.map((card) => (
-              <NinjaCardFrame
-                key={card.id}
-                card={card}
-                size="md"
-                selected={selectedId === card.id}
-                onClick={() => setGdSelectedCardId(card.id)}
-                onExplain={onExplainCard}
-              />
+              <div key={card.id} className={isPhone ? 'snap-center shrink-0' : 'shrink-0'}>
+                <NinjaCardFrame
+                  card={card}
+                  size={isPhone ? 'lg' : 'md'}
+                  selected={selectedId === card.id}
+                  onClick={() => setGdSelectedCardId(card.id)}
+                  onExplain={onExplainCard}
+                />
+              </div>
             ))}
           </div>
           {selectedId && (
-            <div className="relative flex flex-wrap justify-center gap-2">
+            <div className="relative flex flex-wrap items-center justify-center gap-2">
               {canPlayNow && (
                 <button
                   type="button"
@@ -888,7 +1029,7 @@ export function CenterPrompt({
                       'card-play',
                     )
                   }
-                  className="btn-seal px-4 py-2 text-xs"
+                  className="btn-seal min-h-[44px] px-4 py-2 text-xs"
                 >
                   Play Immediately
                 </button>
@@ -908,10 +1049,11 @@ export function CenterPrompt({
                     'card-deal',
                   )
                 }
-                className="btn-tab px-4 py-2 text-xs"
+                className="btn-tab min-h-[44px] px-4 py-2 text-xs"
               >
                 Keep in Hand
               </button>
+              <WhatDoIDoButton onClick={onOpenPhaseHelp} />
             </div>
           )}
         </div>
@@ -932,7 +1074,7 @@ export function CenterPrompt({
             <span className="font-bold">{nameOf(view.players, prompt.targetId)}</span> is:
           </p>
           <HouseCardFrame card={prompt.houseCard} size="sm" />
-          <div className="relative flex gap-2">
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               disabled={isLocked}
@@ -942,7 +1084,7 @@ export function CenterPrompt({
                   'house-flip',
                 )
               }
-              className="btn-seal-crimson px-4 py-2 text-xs"
+              className="btn-seal-crimson min-h-[44px] px-4 py-2 text-xs"
             >
               Expose Publicly
             </button>
@@ -955,10 +1097,11 @@ export function CenterPrompt({
                   'card-deal',
                 )
               }
-              className="btn-tab px-4 py-2 text-xs"
+              className="btn-tab min-h-[44px] px-4 py-2 text-xs"
             >
               Keep Hidden
             </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
           </div>
         </div>
       );
@@ -995,7 +1138,7 @@ export function CenterPrompt({
           </div>
 
           {activeTarget && (
-            <div className="relative flex flex-wrap justify-center gap-2 pt-1">
+            <div className="relative flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
                 disabled={isLocked}
@@ -1011,7 +1154,7 @@ export function CenterPrompt({
                     'house-flip',
                   )
                 }
-                className="btn-seal px-4 py-2 text-xs"
+                className="btn-seal min-h-[44px] px-4 py-2 text-xs"
               >
                 Peek House
               </button>
@@ -1033,11 +1176,12 @@ export function CenterPrompt({
                       'card-deal',
                     )
                   }
-                  className="btn-tab btn-tab-gold px-3 py-2 text-xs"
+                  className="btn-tab btn-tab-gold min-h-[44px] px-3 py-2 text-xs"
                 >
                   Peek Token #{idx + 1}
                 </button>
               ))}
+              <WhatDoIDoButton onClick={onOpenPhaseHelp} />
             </div>
           )}
         </div>
@@ -1102,7 +1246,7 @@ export function CenterPrompt({
             </div>
           </div>
 
-          <div className="relative flex justify-center gap-2">
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               disabled={isLocked}
@@ -1119,7 +1263,7 @@ export function CenterPrompt({
                   'card-play',
                 )
               }
-              className="btn-seal px-4 py-2 text-xs"
+              className="btn-seal min-h-[44px] px-4 py-2 text-xs"
             >
               Swap Tokens
             </button>
@@ -1134,10 +1278,11 @@ export function CenterPrompt({
                   stepId,
                 })
               }
-              className="btn-tab px-4 py-2 text-xs"
+              className="btn-tab min-h-[44px] px-4 py-2 text-xs"
             >
               No Swap
             </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
           </div>
         </div>
       );
@@ -1182,21 +1327,24 @@ export function CenterPrompt({
               );
             })}
           </div>
-          <button
-            type="button"
-            disabled={isLocked}
-            onClick={() =>
-              dispatchAction({
-                type: 'THIEF_STEAL',
-                playerId: playerId!,
-                targetId: null,
-                stepId,
-              })
-            }
-            className="btn-tab relative px-4 py-1.5 text-xs"
-          >
-            Decline Steal
-          </button>
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={isLocked}
+              onClick={() =>
+                dispatchAction({
+                  type: 'THIEF_STEAL',
+                  playerId: playerId!,
+                  targetId: null,
+                  stepId,
+                })
+              }
+              className="btn-tab min-h-[44px] px-4 py-1.5 text-xs"
+            >
+              Decline Steal
+            </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
+          </div>
         </div>
       );
     }
@@ -1216,7 +1364,7 @@ export function CenterPrompt({
             <span className="font-bold">{nameOf(view.players, prompt.targetId)}</span> is:
           </p>
           <HouseCardFrame card={prompt.houseCard} size="sm" />
-          <div className="relative flex gap-2">
+          <div className="relative flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               disabled={isLocked}
@@ -1226,7 +1374,7 @@ export function CenterPrompt({
                   'card-play',
                 )
               }
-              className="btn-seal-crimson px-5 py-2 text-xs"
+              className="btn-seal-crimson min-h-[44px] px-5 py-2 text-xs"
             >
               KILL
             </button>
@@ -1239,10 +1387,11 @@ export function CenterPrompt({
                   'card-deal',
                 )
               }
-              className="btn-tab px-5 py-2 text-xs"
+              className="btn-tab min-h-[44px] px-5 py-2 text-xs"
             >
               Spare
             </button>
+            <WhatDoIDoButton onClick={onOpenPhaseHelp} />
           </div>
         </div>
       );

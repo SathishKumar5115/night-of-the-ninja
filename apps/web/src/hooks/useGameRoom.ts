@@ -117,8 +117,31 @@ export function useGameRoom(
       room: roomCode.toUpperCase(),
       // Never buffer actions tapped while disconnected/reconnecting and replay them onto a later step
       maxEnqueuedMessages: 0,
+      // Exponential backoff: 1s, 2s, 4s, 8s, 16s, capped at 30s
+      minReconnectionDelay: 1_000,
+      maxReconnectionDelay: 30_000,
+      reconnectionDelayGrowFactor: 2,
     });
     socketRef.current = socket;
+
+    const HIDDEN_DISCONNECT_MS = 5 * 60 * 1_000;
+    let terminalClosed = false;
+    let closedDueToHidden = false;
+    let hiddenTimer: number | null = null;
+
+    const clearHiddenTimer = () => {
+      if (hiddenTimer !== null) {
+        window.clearTimeout(hiddenTimer);
+        hiddenTimer = null;
+      }
+    };
+
+    const closeTerminally = () => {
+      terminalClosed = true;
+      closedDueToHidden = false;
+      clearHiddenTimer();
+      socket.close();
+    };
 
     const sendHello = () => {
       const codeToUse = pendingRejoinCodeRef.current;
@@ -133,6 +156,7 @@ export function useGameRoom(
     };
 
     const requestSyncOrReconnect = () => {
+      if (terminalClosed) return;
       const sock = socketRef.current;
       if (!sock) return;
       if (sock.readyState === WebSocket.OPEN) {
@@ -186,46 +210,63 @@ export function useGameRoom(
             setError(msg.message);
             setErrorCode(msg.code);
             if (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_EXPIRED') {
-              socket.close();
+              closeTerminally();
             }
           }
         } else if (msg.type === 'KICKED') {
           setSubmitting(null);
           setKickedReason(msg.reason);
-          socket.close();
+          closeTerminally();
         } else if (msg.type === 'REPLACED') {
           setSubmitting(null);
           setReplacedReason(msg.reason);
-          socket.close();
+          closeTerminally();
         } else if (msg.type === 'ROOM_CLOSED') {
           setSubmitting(null);
           setRoomClosedReason(msg.reason);
-          socket.close();
+          closeTerminally();
         } else if (msg.type === 'ALREADY_IN_ROOM') {
           setSubmitting(null);
           setAlreadyInRoomCode(msg.activeRoomCode);
           setAlreadyInRoomMessage(msg.message);
-          socket.close();
+          closeTerminally();
         }
       } catch {
         // Ignore malformed payloads
       }
     });
 
-    // When returning from a backgrounded phone/desktop tab or regaining connectivity,
-    // request a single state sync (or reconnect) so the UI immediately catches up without heartbeats.
+    // Close the socket if the tab stays hidden > 5 minutes, and reopen cleanly when visible again.
+    // Never reconnect after a terminal room close (expired, closed, kicked, replaced, not found, already in room).
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        requestSyncOrReconnect();
+      if (terminalClosed) return;
+      if (document.visibilityState === 'hidden') {
+        clearHiddenTimer();
+        hiddenTimer = window.setTimeout(() => {
+          hiddenTimer = null;
+          if (terminalClosed || document.visibilityState !== 'hidden') return;
+          closedDueToHidden = true;
+          socket.close(1000, 'Tab hidden');
+        }, HIDDEN_DISCONNECT_MS);
+      } else if (document.visibilityState === 'visible') {
+        clearHiddenTimer();
+        if (closedDueToHidden) {
+          closedDueToHidden = false;
+          socket.reconnect();
+        } else {
+          requestSyncOrReconnect();
+        }
       }
     };
     const handleOnline = () => {
+      if (terminalClosed || closedDueToHidden) return;
       requestSyncOrReconnect();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
 
     return () => {
+      clearHiddenTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       socket.close();
