@@ -170,7 +170,12 @@ for (const vp of VIEWPORTS) {
               await expect(page.getByTestId('desktop-seat-ring')).toBeVisible();
             }
             await expect(page.getByTestId('phone-seat-grid')).toHaveCount(0);
-            await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
+            if (vp.width >= 1024) {
+              await expect(page.getByTestId('laptop-side-hand')).toBeVisible();
+              await expect(page.getByTestId('bottom-hand-tray')).toHaveCount(0);
+            } else {
+              await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
+            }
           }
           if (expectsSidePanel) {
             await expect(page.getByTestId('desktop-recent-events')).toBeVisible();
@@ -465,7 +470,7 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await page.waitForTimeout(280);
 
     const info = page.getByTestId('selected-card-info');
-    await expect(info).toContainText('Select a card to read it');
+    await expect(info).toHaveText('');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
     const spyCard = page.locator('[data-testid="draft-card-row"] [data-card-kind="SPY"]');
@@ -479,15 +484,15 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await expect(info).toHaveAttribute('data-has-selection', 'false');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
-    // Move mouse away -> reverts to hint
+    // Move mouse away -> reverts to empty reserved box
     await page.mouse.move(10, 10);
-    await expect(info).toContainText('Select a card to read it');
+    await expect(info).toHaveText('');
 
     // Keyboard focus on Shapeshifter -> shows rules text
     await shapeCard.locator('button').focus();
     await expect(info).toContainText('secretly swap them around');
     await shapeCard.locator('button').blur();
-    await expect(info).toContainText('Select a card to read it');
+    await expect(info).toHaveText('');
 
     // Single click selects Spy (never confirms), button says "Keep Spy", X button is >= 44x44px
     await spyCard.click();
@@ -501,7 +506,7 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await page.mouse.move(10, 10);
     await expect(info).toContainText("Look at another player's HOUSE card.");
 
-    // Clicking X clears selection back to hint (and verifies >= 44x44px tap area)
+    // Clicking X clears selection back to empty reserved box (and verifies >= 44x44px tap area)
     const clearBtn = page.getByTestId('clear-card-selection-btn');
     await expect(clearBtn).toBeVisible();
     const clearBox = await clearBtn.boundingBox();
@@ -510,16 +515,27 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     expect(clearBox!.height).toBeGreaterThanOrEqual(44);
     await clearBtn.click();
     await expect(spyCard).toHaveAttribute('data-selected', 'false');
-    await expect(info).toContainText('Select a card to read it');
+    await expect(info).toHaveText('');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
-    // Hand tray (night-waiting): no "Click to read" pill, hover zoom appears after 300ms, clicking opens explain sheet
+    // Hand tray inside right side panel (night-waiting): no "Click to read" pill, hover zoom opens to LEFT inside window, clicking opens explain sheet
     await page.goto('/?demo=night-waiting', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('card-hover-read-hint')).toHaveCount(0);
+    await expect(page.getByTestId('laptop-side-hand')).toBeVisible();
+    await expect(page.getByTestId('bottom-hand-tray')).toHaveCount(0);
     const handCard = page.locator('[data-testid="hand-card-tray"] [data-card-kind]').first();
     await handCard.hover();
-    await expect(page.getByTestId('desktop-card-hover-preview')).toBeVisible({ timeout: 1_500 });
+    const preview = page.getByTestId('desktop-card-hover-preview');
+    await expect(preview).toBeVisible({ timeout: 1_500 });
+    const previewBox = await preview.boundingBox();
+    const sideBox = await page.getByTestId('desktop-recent-events').boundingBox();
+    expect(previewBox).not.toBeNull();
+    expect(sideBox).not.toBeNull();
+    expect(previewBox!.x).toBeGreaterThanOrEqual(0);
+    expect(previewBox!.y).toBeGreaterThanOrEqual(0);
+    expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(sideBox!.x + 2);
+    expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(768);
     await handCard.click();
     await expect(page.getByTestId('card-explain-modal')).toBeVisible();
   });
@@ -543,7 +559,7 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await expect(page.getByTestId('last-night-recap-card')).toBeVisible();
     await page.getByTestId('dismiss-recap-btn').click();
     await expect(page.getByTestId('last-night-recap-card')).toHaveCount(0);
-    await expect(page.getByText('House Lotus Wins!')).toBeVisible();
+    await expect(page.getByText('Lotus wins')).toBeVisible();
 
     const reopenBtn = page.getByTestId('reopen-last-night-btn');
     await expect(reopenBtn).toBeVisible();
@@ -757,37 +773,51 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     });
   }
 
-  test('no .font-brush title renders raw digits (1/7 brush confusion guard)', async ({ page }) => {
-    await page.setViewportSize({ width: 1366, height: 768 });
-    for (const demo of [
-      'lobby',
-      'house-view',
-      'draft',
-      'night-declare',
-      'night-react',
-      'phase-beat',
-      'pick-target',
-      'grave-digger',
-      'peek-result',
-      'house-reveal',
-      'game-over',
-    ]) {
-      await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
-      await page.waitForTimeout(200);
-      const rawBrushDigits = await page.evaluate(() => {
-        const offenders: string[] = [];
-        const brushEls = Array.from(document.querySelectorAll('.font-brush'));
-        for (const el of brushEls) {
-          // Walk direct text nodes only (digits inside .font-sans or .font-mono child spans are intentional plain-font digits!)
-          for (const node of Array.from(el.childNodes)) {
-            if (node.nodeType === Node.TEXT_NODE && /[0-9]/.test(node.textContent ?? '')) {
-              offenders.push(`${el.tagName}: "${node.textContent?.trim()}"`);
-            }
-          }
-        }
-        return offenders;
+  test('Prompt 09 Section 6: titles with numbers and player names use ONE unified title font across Brush, Classic, and Plain', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const FONT_EXPECTATIONS = [
+      { id: 'brush', expected: 'Yuji Boku' },
+      { id: 'classic', expected: 'Shippori Mincho B1' },
+      { id: 'plain', expected: 'Plus Jakarta Sans' },
+    ] as const;
+
+    for (const font of FONT_EXPECTATIONS) {
+      // 1. Dawn headline contains a number ("Lotus wins round 2")
+      await page.goto(`/?demo=house-reveal&font=${font.id}`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(180);
+      const dawnAudit = await page.evaluate(() => {
+        const h2 = document.querySelector('[data-testid="dawn-headline"]');
+        const childFonts = h2
+          ? Array.from(h2.querySelectorAll('*')).map((el) => getComputedStyle(el).fontFamily)
+          : [];
+        return {
+          text: h2?.textContent?.trim() ?? '',
+          h2Font: h2 ? getComputedStyle(h2).fontFamily : '',
+          childFonts,
+        };
       });
-      expect(rawBrushDigits, `demo=${demo} has raw brush digits`).toEqual([]);
+      expect(dawnAudit.text).toBe('Lotus wins round 2');
+      expect(dawnAudit.h2Font).toContain(font.expected);
+      for (const cf of dawnAudit.childFonts) {
+        expect(cf).toContain(font.expected);
+      }
+
+      // 2. Waiting title contains a player name ("Waiting for Ren") — renders in ONE font with zero sans override
+      await page.goto(`/?demo=night-waiting&font=${font.id}`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(180);
+      const waitAudit = await page.evaluate(() => {
+        const h2 = document.querySelector('[data-testid="waiting-action-panel"] h2.font-brush');
+        return {
+          text: h2?.textContent?.trim() ?? '',
+          h2Font: h2 ? getComputedStyle(h2).fontFamily : '',
+          overrideSpans: h2?.querySelectorAll('[data-brush-plain="true"]').length ?? 0,
+        };
+      });
+      expect(waitAudit.text).toBe('Waiting for Ren');
+      expect(waitAudit.h2Font).toContain(font.expected);
+      expect(waitAudit.overrideSpans).toBe(0);
     }
   });
 
@@ -800,6 +830,7 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
+    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep');
     await page.locator('[data-testid="draft-card-row"] [data-card-kind="SPY"]').click();
     await expect(page.getByTestId('selected-card-info')).toContainText("Look at another player's HOUSE card.");
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Spy');
@@ -807,7 +838,7 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await page.locator('[data-testid="draft-card-row"] [data-card-kind="SHINOBI"]').click();
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Shinobi');
     await page.getByTestId('clear-card-selection-btn').click();
-    await expect(page.getByTestId('selected-card-info')).toContainText('Select a card to read it');
+    await expect(page.getByTestId('selected-card-info')).toHaveText('');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
     // 2. One playable card (table-11p has 1 Spy): pre-selected automatically so "Play Spy" shows next to "Pass"
@@ -816,11 +847,11 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await expect(page.getByTestId('prompt-confirm-card-btn')).toHaveText('Play Spy');
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Pass');
 
-    // 3. No matching card: shows dimmed hand cards + "You have no Spy card, so pass" + full-width Pass
+    // 3. No matching card: shows dimmed hand cards + "No Spy card" + full-width Pass
     await page.goto('/?demo=no-matching-card', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('dimmed-hand-row')).toBeVisible();
-    await expect(page.getByText('You have no Spy card, so pass')).toBeVisible();
+    await expect(page.getByText('No Spy card')).toBeVisible();
 
     // 4. Night React: single tap selects Martyr -> "React with Martyr"
     await page.goto('/?demo=night-react', { waitUntil: 'networkidle' });
@@ -844,81 +875,87 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await expect(page.getByTestId('peek-result-card')).toHaveCount(0);
   });
 
-  test('Prompt 08: Brush font renders player names in sans font, focus player strip stays visible, washi discs, waiting tracker, and Dawn reveal grid', async ({
+  test('Prompt 09: phone/tablet strip dashed & solid rings, player bottom sheet sections, waiting tracker, Dawn reveal grid, and <=48px vertical gap check', async ({
     page,
   }) => {
-    // 1. With Brush selected (default), player name inside brush title renders in sans font
+    // 1. Night declare on phone shows dashed ring on Aiko (private Mystic peek) & solid ring on Taro (public House)
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/?demo=night-waiting', { waitUntil: 'networkidle' });
+    await page.goto('/?demo=night-declare', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
 
-    const fontCheck = await page.evaluate(() => {
-      const h2 = document.querySelector('[data-testid="waiting-action-panel"] h2.font-brush');
-      const plainSpan = h2?.querySelector('[data-brush-plain="true"]');
-      return {
-        h2Text: h2?.textContent?.trim() ?? '',
-        h2Font: h2 ? getComputedStyle(h2).fontFamily : '',
-        spanText: plainSpan?.textContent?.trim() ?? '',
-        spanFont: plainSpan ? getComputedStyle(plainSpan).fontFamily : '',
-      };
-    });
-    expect(fontCheck.h2Text).toBe('Waiting for Aiko');
-    expect(fontCheck.h2Font).toContain('Yuji Boku');
-    expect(fontCheck.spanText).toBe('Aiko');
-    expect(fontCheck.spanFont).toContain('Plus Jakarta Sans');
-    expect(fontCheck.spanFont).not.toContain('Yuji Boku');
+    await expect(page.getByTestId('strip-player-0')).toHaveAttribute('data-ring-style', 'solid');
+    await expect(page.getByTestId('strip-player-0')).toHaveAttribute('data-ring-color', 'GOLD');
+    await expect(page.getByTestId('strip-player-1')).toHaveAttribute('data-ring-style', 'dashed');
+    await expect(page.getByTestId('strip-player-1')).toHaveAttribute('data-ring-color', 'CRANE');
+    await expect(page.getByTestId('strip-player-5')).toHaveAttribute('data-ring-style', 'solid');
+    await expect(page.getByTestId('strip-player-5')).toHaveAttribute('data-ring-color', 'CRANE');
 
-    // Waiting panel shows Night Phase Tracker, face-up played card (Shapeshifter), and upcoming phase hint
+    // Tapping Aiko opens bottom sheet with ONLY YOU KNOW (source line), EVERYONE KNOWS, and YOUR NOTES
+    await page.getByTestId('strip-player-1').click();
+    const sheet = page.getByTestId('seat-notes-modal');
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toHaveAttribute('data-sheet-variant', 'bottom-sheet');
+    await expect(sheet.getByTestId('sheet-only-you-know')).toContainText('House Crane #1, House Leader');
+    await expect(sheet.getByTestId('sheet-only-you-know')).toContainText('From your Mystic, night 2');
+    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('Nothing played yet this round');
+    await expect(sheet.getByPlaceholder('Your guess')).toBeVisible();
+    await page.getByTestId('close-player-sheet-btn').click();
+    await expect(sheet).toHaveCount(0);
+
+    // Tapping Taro (no private intel, public House) omits ONLY YOU KNOW and shows House in EVERYONE KNOWS
+    await page.getByTestId('strip-player-5').click();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByTestId('sheet-only-you-know')).toHaveCount(0);
+    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('House Crane #2');
+    await page.getByTestId('close-player-sheet-btn').click();
+
+    // 2. Waiting panel shows Night Phase Tracker, face-up played card (Shapeshifter), viewer != actor (Kenji watches Ren), washi backing
+    await page.goto('/?demo=night-waiting&preview=1', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId('waiting-action-panel')).toContainText('Waiting for Ren');
     await expect(page.getByTestId('night-phase-tracker')).toBeVisible();
     await expect(
       page.locator('[data-testid="waiting-action-panel"] [data-card-kind="SHAPESHIFTER"]'),
     ).toBeVisible();
-    await expect(page.getByTestId('upcoming-phase-hint')).toHaveText(
-      'Your Shinobi acts in phase 5',
-    );
-
-    // Washi paper backing behind standee discs (#eae0cc = rgb(234, 224, 204))
     const washiBg = await page.evaluate(() => {
       const backing = document.querySelector('[data-testid="standee-washi-backing"] > div');
       return backing ? getComputedStyle(backing).backgroundColor : '';
     });
     expect(washiBg).toBe('rgb(234, 224, 204)');
 
-    // 2. Focus player strip stays visible in 1 non-scrolling row on phone & tablet draft, tapping opens notes
+    // 3. No empty vertical gap > 48px between main panel and bottom bar at 360x740, 390x844, and 768x1024
     for (const vp of [
+      { width: 360, height: 740 },
       { width: 390, height: 844 },
       { width: 768, height: 1024 },
     ]) {
       await page.setViewportSize(vp);
-      await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
-      await page.waitForTimeout(250);
-      const strip = page.getByTestId('focus-player-strip');
-      await expect(strip).toBeVisible();
-      const stripMetrics = await strip.evaluate((el) => {
-        const items = Array.from(el.querySelectorAll('button[data-testid^="strip-player-"]'));
-        const tops = items.map((it) => Math.round(it.getBoundingClientRect().top));
-        return {
-          count: items.length,
-          scrollW: el.scrollWidth,
-          clientW: el.clientWidth,
-          minTop: Math.min(...tops),
-          maxTop: Math.max(...tops),
-        };
-      });
-      expect(stripMetrics.count).toBe(7);
-      expect(stripMetrics.scrollW).toBeLessThanOrEqual(stripMetrics.clientW + 1);
-      expect(stripMetrics.maxTop - stripMetrics.minTop).toBeLessThanOrEqual(4);
+      for (const demo of ['draft', 'house-view', 'night-waiting', 'house-reveal']) {
+        await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(220);
+        const gapPx = await page.evaluate(() => {
+          const panel = document.querySelector('[data-testid="table-center-panel"]');
+          const bottomBar =
+            document.querySelector('[data-testid="mobile-latest-event"]') ??
+            document.querySelector('[data-testid="bottom-hand-tray"]');
+          if (!panel || !bottomBar) return 0;
+          const card = panel.firstElementChild?.firstElementChild ?? panel;
+          let lowestBottom = card.getBoundingClientRect().bottom;
+          for (const seat of Array.from(document.querySelectorAll('[data-testid^="desktop-seat-"]'))) {
+            lowestBottom = Math.max(lowestBottom, seat.getBoundingClientRect().bottom);
+          }
+          const barTop = bottomBar.getBoundingClientRect().top;
+          return Math.round(barTop - lowestBottom);
+        });
+        expect(gapPx, `${demo} at ${vp.width}x${vp.height} empty gap=${gapPx}px`).toBeLessThanOrEqual(48);
+      }
     }
 
-    // Tapping a player in the strip opens their seat notes modal
-    await page.getByTestId('strip-player-1').click();
-    await expect(page.getByRole('dialog')).toBeVisible();
-
-    // 3. Dawn shows Brush headline, House reveal tile grid for all players, and all deaths
+    // 4. Dawn shows shortened Brush headline, House reveal tile grid for all players, and all deaths
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?demo=house-reveal', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
-    await expect(page.getByTestId('dawn-headline')).toContainText('House Lotus wins round 2');
+    await expect(page.getByTestId('dawn-headline')).toContainText('Lotus wins round 2');
     await expect(page.locator('[data-testid^="dawn-tile-"]')).toHaveCount(7);
     await expect(page.getByTestId('dawn-recap-events')).toContainText('Ren judged Sora');
     await expect(page.getByTestId('dawn-recap-events')).toContainText('Kenji killed Aiko');

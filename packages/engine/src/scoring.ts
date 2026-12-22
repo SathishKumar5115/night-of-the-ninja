@@ -117,14 +117,14 @@ export function enterHouseReveal(state: GameState, nowMs: number): void {
         state,
         nowMs,
         survivors.length > 0
-          ? 'House Reveal ended in a total tie! Every surviving player will draw an Honor token.'
-          : 'No players survived the Night! No Honor tokens awarded.',
+          ? `Round ${round.number} ends in a tie. Every survivor draws an Honor token.`
+          : 'No one survived the night.',
       );
     } else {
       appendLog(
         state,
         nowMs,
-        `House ${winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} wins Round ${round.number}!`,
+        `${winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} wins round ${round.number}`,
       );
     }
   }
@@ -291,10 +291,14 @@ export function finishScoring(state: GameState, nowMs: number): 'GAME_OVER' | 'N
     const winnerNames = state.winnerIds
       .map((id) => {
         const p = state.players.find((pl) => pl.id === id);
-        return p ? `${p.name} (${playerHonorTotal(p)} Honor)` : id;
+        return p ? p.name : id;
       })
       .join(' & ');
-    appendLog(state, nowMs, `Game over! Winner: ${winnerNames}.`);
+    appendLog(
+      state,
+      nowMs,
+      `${winnerNames} ${state.winnerIds.length > 1 ? 'win' : 'wins'} the game`,
+    );
 
     // Terminal state scrub: discard hidden cards, private observations, private logs, and RNG entropy
     state.rngSeed = 0;

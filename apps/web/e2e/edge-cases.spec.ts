@@ -337,7 +337,7 @@ test.describe.serial('Edge Cases, Admin Console, and Player Settings E2E', () =>
       await p1.getByRole('button', { name: /^Start Game$/ }).click();
 
       for (const page of all4) {
-        await expect(page.getByText('Inspect Your House Card')).toBeVisible({
+        await expect(page.getByRole('heading', { name: 'Your House' })).toBeVisible({
           timeout: 10_000,
         });
       }
@@ -369,7 +369,7 @@ test.describe.serial('Edge Cases, Admin Console, and Player Settings E2E', () =>
         await specPage.goto(`/?room=${roomCode}`);
         await specPage.getByPlaceholder('e.g. Kenji').fill('SpectatorSam');
         await specPage.getByRole('button', { name: 'Join Room' }).click();
-        await expect(specPage.getByText('Spectator Mode · Public table view only')).toBeVisible({
+        await expect(specPage.getByText(/Spectating · Public view|Spectator Mode/)).toBeVisible({
           timeout: 8_000,
         });
       } finally {

@@ -5,6 +5,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import {
   formatGuessLabel,
   guessBadgeClass,
+  type PlayerStripRing,
   type SeatNotesSummary,
 } from '../lib/seat-notes.js';
 import {
@@ -74,12 +75,50 @@ function HostCrownIcon({ className = 'h-3 w-3' }: { className?: string }) {
   );
 }
 
+export function getStripRingClasses(
+  stripRing: PlayerStripRing | undefined,
+  isSelf: boolean,
+  alive: boolean,
+): { ringClass: string; dashedRingClass: string } {
+  if (isSelf) {
+    return {
+      ringClass: alive ? 'ring-2 ring-gold-bright' : 'ring-1 ring-gold-seal/60',
+      dashedRingClass: '',
+    };
+  }
+  if (!stripRing || stripRing.style === 'none') {
+    return { ringClass: '', dashedRingClass: '' };
+  }
+  if (stripRing.style === 'solid') {
+    const color =
+      stripRing.house === 'LOTUS'
+        ? 'ring-2 ring-sky-400'
+        : stripRing.house === 'CRANE'
+          ? 'ring-2 ring-rose-400'
+          : stripRing.house === 'RONIN'
+            ? 'ring-2 ring-purple-400'
+            : 'ring-2 ring-gold-bright';
+    return { ringClass: color, dashedRingClass: '' };
+  }
+  // dashed = only you know something about this player
+  const dashedColor =
+    stripRing.house === 'LOTUS'
+      ? 'border-sky-400'
+      : stripRing.house === 'CRANE'
+        ? 'border-rose-400'
+        : stripRing.house === 'RONIN'
+          ? 'border-purple-400'
+          : 'border-gold-bright';
+  return { ringClass: '', dashedRingClass: dashedColor };
+}
+
 export function StandeeFigure({
   standeeIndex,
   alive,
   sizeClass,
   shape = 'square',
   ringClass = '',
+  dashedRingClass = '',
   showDeadCross = false,
 }: {
   standeeIndex: number;
@@ -87,6 +126,7 @@ export function StandeeFigure({
   sizeClass: string;
   shape?: 'square' | 'circle';
   ringClass?: string;
+  dashedRingClass?: string;
   showDeadCross?: boolean;
 }) {
   const artBase = getStandeeArtBase(standeeIndex);
@@ -121,6 +161,13 @@ export function StandeeFigure({
           className="h-full w-full object-contain drop-shadow-[0_1px_2px_rgba(23,35,54,0.45)]"
         />
       </div>
+      {dashedRingClass && (
+        <span
+          aria-hidden="true"
+          data-testid="standee-dashed-ring"
+          className={`pointer-events-none absolute -inset-[3px] border-2 border-dashed ${shapeClass} ${dashedRingClass}`}
+        />
+      )}
       {!alive && showDeadCross && (
         <span
           aria-label="Out"
@@ -145,6 +192,7 @@ function FocusPlayerStrip({
   waitingOnPlayerIds,
   activeActorId,
   highlightedTargetIds,
+  notesByPlayerId,
   isPhone,
   isNarrowPhone,
   onOpenNotes,
@@ -155,6 +203,7 @@ function FocusPlayerStrip({
   waitingOnPlayerIds?: readonly string[];
   activeActorId?: string | null;
   highlightedTargetIds: ReadonlySet<string>;
+  notesByPlayerId?: Readonly<Record<string, SeatNotesSummary>>;
   isPhone: boolean;
   isNarrowPhone: boolean;
   onOpenNotes?: (playerId: string) => void;
@@ -228,23 +277,39 @@ function FocusPlayerStrip({
           statusTone = 'text-gold-bright font-semibold';
         }
 
-        const ringClass = !p.alive
-          ? ''
-          : isTargeted
-            ? 'ring-2 ring-seal-crimson'
-            : isSelf
-              ? 'ring-2 ring-gold-bright'
+        const intelRing = notesByPlayerId?.[p.id]?.stripRing;
+        const intelClasses = getStripRingClasses(intelRing, isSelf, p.alive);
+        const hasIntelRing =
+          isSelf || (intelRing !== undefined && intelRing.style !== 'none');
+
+        const ringClass = hasIntelRing
+          ? intelClasses.ringClass
+          : !p.alive
+            ? ''
+            : isTargeted
+              ? 'ring-2 ring-seal-crimson'
               : isActor
                 ? 'ring-2 ring-sky-400'
                 : isDraftPhase && isWaiting
                   ? 'ring-2 ring-gold-seal/85'
                   : '';
+        const dashedRingClass = hasIntelRing ? intelClasses.dashedRingClass : '';
+        const ringStyleAttr = isSelf
+          ? 'solid'
+          : (intelRing?.style ?? 'none');
+        const ringColorAttr = isSelf
+          ? 'GOLD'
+          : intelRing?.style && intelRing.style !== 'none'
+            ? (intelRing.house ?? 'GOLD')
+            : 'NONE';
 
         return (
           <button
             key={p.id}
             type="button"
             data-testid={`strip-player-${p.seat}`}
+            data-ring-style={ringStyleAttr}
+            data-ring-color={ringColorAttr}
             onClick={() => onOpenNotes?.(p.id)}
             className="flex min-w-0 flex-col items-center gap-0.5 rounded-lg px-0.5 py-0.5 text-center transition hover:bg-night-slate/45 active:scale-95"
           >
@@ -254,6 +319,7 @@ function FocusPlayerStrip({
               sizeClass={discSizeClass}
               shape="circle"
               ringClass={ringClass}
+              dashedRingClass={dashedRingClass}
               showDeadCross
             />
             <span
@@ -312,7 +378,9 @@ function PhoneSeatChip({
   onOpenNotes?: () => void;
 }) {
   const borderClass = isSelected
-    ? 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
+    ? isSelf
+      ? 'border-seal-crimson ring-2 ring-seal-crimson bg-seal-crimson/25'
+      : 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
     : isSelectable
       ? 'border-gold-seal/80 bg-night-slate/92 hover:bg-night-mist/95 cursor-pointer'
       : isTargeted
@@ -361,7 +429,13 @@ function PhoneSeatChip({
         alive={player.alive}
         sizeClass={ultraCompact ? 'h-6 w-6' : 'h-[38px] w-[38px]'}
         shape="circle"
-        ringClass={isSelf && player.alive ? 'ring-1 ring-gold-bright' : ''}
+        ringClass={
+          getStripRingClasses(notes?.stripRing, isSelf, player.alive).ringClass
+        }
+        dashedRingClass={
+          getStripRingClasses(notes?.stripRing, isSelf, player.alive)
+            .dashedRingClass
+        }
       />
 
       <div className="flex min-w-0 flex-1 flex-col justify-between gap-0.5">
@@ -506,7 +580,9 @@ function DesktopSeatBadge({
   compactHeight?: boolean;
 }) {
   const borderClass = isSelected
-    ? 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
+    ? isSelf
+      ? 'border-seal-crimson ring-2 ring-seal-crimson bg-seal-crimson/25'
+      : 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
     : isSelectable
       ? 'border-gold-bright/90 ring-2 ring-gold-seal/70 bg-night-slate/95 hover:bg-night-mist/95 cursor-pointer shadow-[0_0_16px_rgba(200,162,86,0.35)]'
       : isTargeted
@@ -882,6 +958,7 @@ export function SeatTable({
             waitingOnPlayerIds={waitingOnPlayerIds}
             activeActorId={activeActorId}
             highlightedTargetIds={highlightedSet}
+            notesByPlayerId={notesByPlayerId}
             isPhone={isPhone}
             isNarrowPhone={isNarrowPhone}
             onOpenNotes={onOpenSeatNotes}

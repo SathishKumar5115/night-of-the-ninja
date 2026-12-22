@@ -240,7 +240,7 @@ async function joinRoomAsPlayer(
 
 async function advanceOneStepForAllPages(pages: Page[]): Promise<void> {
   for (const page of pages) {
-    const readyBtn = page.getByRole('button', { name: 'Ready for Draft' });
+    const readyBtn = page.getByRole('button', { name: 'Ready', exact: true });
     if (await readyBtn.isVisible().catch(() => false)) {
       if (await readyBtn.isEnabled().catch(() => false)) {
         await readyBtn.click({ timeout: 800 }).catch(() => {});
@@ -248,7 +248,7 @@ async function advanceOneStepForAllPages(pages: Page[]): Promise<void> {
       continue;
     }
 
-    const draftHeading = page.getByText(/Keep one (Ninja card|more card)/);
+    const draftHeading = page.getByText(/Keep one, pass the rest|Keep one more/);
     if (await draftHeading.isVisible().catch(() => false)) {
       const draftCard = page
         .locator('[data-testid="draft-card-row"] [data-card-kind]')
@@ -272,7 +272,7 @@ async function advanceOneStepForAllPages(pages: Page[]): Promise<void> {
     }
 
     const acceptFateBtn = page.getByRole('button', {
-      name: /Accept Fate|Do Not React/,
+      name: /^OK$/,
     });
     if (await acceptFateBtn.isVisible().catch(() => false)) {
       if (await acceptFateBtn.isEnabled().catch(() => false)) {
@@ -321,14 +321,14 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
       }
       await pages[0]!.getByRole('button', { name: /^Start Game$/i }).click();
       for (const p of pages) {
-        await expect(p.getByText('Inspect Your House Card')).toBeVisible({
+        await expect(p.getByRole('heading', { name: 'Your House' })).toBeVisible({
           timeout: 10_000,
         });
       }
 
       // First 3 players confirm Ready
       for (let i = 0; i < 3; i++) {
-        await pages[i]!.getByRole('button', { name: 'Ready for Draft' }).click();
+        await pages[i]!.getByRole('button', { name: 'Ready', exact: true }).click();
       }
       await expect(pages[3]!.getByTestId('submission-progress')).toContainText('3/4', {
         timeout: 5_000,
@@ -336,7 +336,7 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
 
       // Player 4 rapidly double-taps "Ready for Draft" while server has 150ms inbound latency!
       const p4ReadyBtn = pages[3]!.getByRole('button', {
-        name: /Ready for Draft|Confirming/,
+        name: /Ready|Confirming/,
       });
       await p4ReadyBtn.click();
       // Immediately after first click, button MUST already be disabled before server responds
@@ -383,7 +383,7 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
       }
       await pages[0]!.getByRole('button', { name: /^Start Game$/i }).click();
       for (const p of pages) {
-        await expect(p.getByText('Inspect Your House Card')).toBeVisible({
+        await expect(p.getByRole('heading', { name: 'Your House' })).toBeVisible({
           timeout: 10_000,
         });
       }
@@ -461,14 +461,14 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
 
       // Advance remaining players while Player 2 reconnects
       for (const p of [pages[0]!, pages[2]!, pages[3]!]) {
-        const btn = p.getByRole('button', { name: 'Ready for Draft' });
+        const btn = p.getByRole('button', { name: 'Ready', exact: true });
         if (await btn.isVisible().catch(() => false)) {
           await btn.click();
         }
       }
 
       // Once Player 2 reconnects/resyncs, it receives the fresh Round 2 HOUSE_VIEW state and can cleanly click Ready
-      const p2Ready = pages[1]!.getByRole('button', { name: 'Ready for Draft' });
+      const p2Ready = pages[1]!.getByRole('button', { name: 'Ready', exact: true });
       await expect(p2Ready).toBeEnabled({ timeout: 8_000 });
       await p2Ready.click();
 

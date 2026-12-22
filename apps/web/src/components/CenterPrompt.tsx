@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import type {
   GameAction,
@@ -182,30 +182,21 @@ function getNightPhaseIndex(phase: GamePhase): number {
   return NIGHT_PHASE_STEPS.findIndex((s) => s.phase === phase);
 }
 
-function getCardNightStep(category: NinjaCard['category']): number | null {
-  switch (category) {
-    case 'SPY':
-      return 1;
-    case 'MYSTIC':
-      return 2;
-    case 'TRICKSTER':
-      return 3;
-    case 'BLIND_ASSASSIN':
-      return 4;
-    case 'SHINOBI':
-      return 5;
-    default:
-      return null;
-  }
-}
-
-function NightPhaseTracker({ currentPhase }: { currentPhase: GamePhase }) {
+function NightPhaseTracker({
+  currentPhase,
+  spacious = false,
+}: {
+  currentPhase: GamePhase;
+  spacious?: boolean;
+}) {
   const curIdx = getNightPhaseIndex(currentPhase);
   if (curIdx < 0) return null;
   return (
     <div
       data-testid="night-phase-tracker"
-      className="relative flex flex-wrap items-center justify-center gap-1 text-[10px]"
+      className={`relative flex flex-wrap items-center justify-center ${
+        spacious ? 'gap-1.5 text-xs' : 'gap-1 text-[10px]'
+      }`}
     >
       {NIGHT_PHASE_STEPS.map((step, idx) => {
         const isDone = idx < curIdx;
@@ -213,7 +204,9 @@ function NightPhaseTracker({ currentPhase }: { currentPhase: GamePhase }) {
         return (
           <span
             key={step.phase}
-            className={`rounded-md border px-1.5 py-0.5 font-semibold leading-none transition ${
+            className={`rounded-md border font-semibold leading-none transition ${
+              spacious ? 'px-2.5 py-1.5' : 'px-1.5 py-0.5'
+            } ${
               isCurrent
                 ? 'border-gold-bright bg-gold-seal/20 font-bold text-gold-bright'
                 : isDone
@@ -252,15 +245,15 @@ function formatDawnHeadline(
 ): string {
   if (!summary) return `Round ${roundNumber} Dawn`;
   if (summary.winningHouse === 'LOTUS') {
-    return `House Lotus wins round ${roundNumber}`;
+    return `Lotus wins round ${roundNumber}`;
   }
   if (summary.winningHouse === 'CRANE') {
-    return `House Crane wins round ${roundNumber}`;
+    return `Crane wins round ${roundNumber}`;
   }
   if (summary.mastermindPlayerId) {
-    return `Ronin Mastermind — no House wins round ${roundNumber}`;
+    return 'Ronin wins, no House scores';
   }
-  return `Total tie in round ${roundNumber}`;
+  return `Round ${roundNumber} tie`;
 }
 
 function houseTileAccent(house: HouseCard | null): {
@@ -305,7 +298,6 @@ export function DawnRecapBody({
   onDismiss?: () => void;
 }) {
   const awardedSet = new Set(summary?.awardedPlayerIds ?? []);
-  const playerNames = useMemo(() => players.map((p) => p.name), [players]);
   const headline = formatDawnHeadline(roundNumber, summary);
 
   // Guarantee EVERY death line is included first, followed by private intel & honor/other events
@@ -319,18 +311,18 @@ export function DawnRecapBody({
   return (
     <div
       data-testid="last-night-recap-card"
-      className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3 text-left backdrop-blur-md md:p-3.5"
+      className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2.5 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3.5 text-left backdrop-blur-md md:gap-2 md:p-3.5"
     >
-      <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-1.5">
+      <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
         <div className="min-w-0">
-          <p className="text-[0.62rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
+          <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
             Dawn · House Reveal
           </p>
           <h2
             data-testid="dawn-headline"
-            className="font-brush text-lg leading-tight text-moon-cream sm:text-xl"
+            className="font-brush text-xl leading-tight text-moon-cream sm:text-2xl"
           >
-            <BrushSafeText text={headline} plainWords={playerNames} />
+            <BrushSafeText text={headline} />
           </h2>
         </div>
         {secondsLeft !== null && (
@@ -340,10 +332,10 @@ export function DawnRecapBody({
         )}
       </div>
 
-      {/* House Reveal Grid: 4 columns on phone, single horizontal row on laptop */}
+      {/* House Reveal Grid: 4 columns on phone (bigger discs & text to fill height cleanly), 1 row on laptop */}
       <div
         data-testid="dawn-house-reveal-grid"
-        className="relative grid shrink-0 grid-cols-4 gap-1 md:flex md:flex-nowrap md:justify-center md:gap-1.5"
+        className="relative grid shrink-0 grid-cols-4 gap-1.5 md:flex md:flex-nowrap md:justify-center md:gap-1.5"
       >
         {players.map((p) => {
           const revealed = summary?.revealedHouses[p.id] ?? p.revealedHouse ?? null;
@@ -354,7 +346,7 @@ export function DawnRecapBody({
               key={p.id}
               data-testid={`dawn-tile-${p.seat}`}
               data-awarded={gotHonor ? 'true' : 'false'}
-              className={`flex min-w-0 flex-col items-center gap-0.5 rounded-xl border px-1 py-1 text-center md:flex-1 md:max-w-[96px] md:px-1.5 md:py-1.5 ${
+              className={`flex min-w-0 flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-center md:flex-1 md:max-w-[96px] md:gap-0.5 md:px-1.5 md:py-1.5 ${
                 gotHonor
                   ? 'border-gold-bright bg-gold-seal/15 ring-1 ring-gold-seal/80'
                   : 'border-night-rim/50 bg-night-deep/60'
@@ -364,32 +356,32 @@ export function DawnRecapBody({
                 standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
                 alive={p.alive}
                 sizeClass={
-                  players.length > 7
-                    ? 'h-7 w-7 md:h-8 md:w-8'
-                    : 'h-8 w-8 md:h-10 md:w-10'
+                  players.length > 8
+                    ? 'h-9 w-9 md:h-8 md:w-8'
+                    : 'h-12 w-12 md:h-10 md:w-10'
                 }
                 shape="circle"
                 ringClass={accent.ringClass}
                 showDeadCross
               />
               <span
-                className={`w-full truncate font-sans text-[11px] font-bold leading-tight ${
+                className={`w-full truncate font-sans text-xs font-bold leading-tight md:text-[11px] ${
                   !p.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
                 }`}
               >
                 {p.name}
               </span>
               {revealed ? (
-                <span className={`text-[10px] font-bold leading-none ${accent.textClass}`}>
+                <span className={`text-[11px] font-bold leading-none md:text-[10px] ${accent.textClass}`}>
                   {formatHouse(revealed)}
                 </span>
               ) : (
-                <span className="text-[10px] font-semibold leading-none text-moon-dim">
+                <span className="text-[11px] font-semibold leading-none text-moon-dim md:text-[10px]">
                   {!p.alive ? 'out' : 'Hidden'}
                 </span>
               )}
               {!p.alive && revealed && (
-                <span className="text-[9px] font-bold leading-none text-rose-300">
+                <span className="text-[10px] font-bold leading-none text-rose-300 md:text-[9px]">
                   out
                 </span>
               )}
@@ -398,14 +390,14 @@ export function DawnRecapBody({
         })}
       </div>
 
-      {/* Recap rows: every death of the night, private intel, reactions & honor */}
+      {/* Recap rows: every death of the night, private intel, reactions & honor — expands cleanly to fill available height */}
       <ol
         data-testid="dawn-recap-events"
-        className="relative flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden text-[11.5px] md:text-xs"
+        className="relative flex min-h-0 flex-1 flex-col justify-evenly gap-1.5 overflow-hidden text-xs md:justify-start md:gap-1"
       >
         {shownEvents.length === 0 ? (
-          <li className="rounded-lg border border-night-rim/40 bg-night-deep/55 px-2.5 py-1.5 text-center text-moon-muted">
-            A quiet night — no deaths or revelations.
+          <li className="rounded-lg border border-night-rim/40 bg-night-deep/55 px-3 py-2.5 text-center text-xs text-moon-muted">
+            No one died
           </li>
         ) : (
           shownEvents.map((entry) => {
@@ -421,7 +413,7 @@ export function DawnRecapBody({
             return (
               <li
                 key={entry.id}
-                className={`rounded-lg border px-2 py-1 leading-snug ${toneClass}`}
+                className={`rounded-lg border px-3 py-2 leading-snug md:px-2.5 md:py-1.5 ${toneClass}`}
               >
                 {entry.isPrivate && (
                   <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
@@ -468,7 +460,7 @@ function SelectedCardInfo({
   card,
   hasSelection = false,
   onClearSelection,
-  emptyHint = 'Select a card to read it',
+  emptyHint = '',
 }: {
   card: NinjaCard | null;
   hasSelection?: boolean;
@@ -481,7 +473,7 @@ function SelectedCardInfo({
         data-testid="selected-card-info"
         data-has-selection="false"
         data-preview-card=""
-        className="relative mx-auto flex h-[64px] w-full shrink-0 items-center justify-center rounded-lg border border-night-rim/45 bg-night-deep/65 px-3 text-center text-[0.72rem] leading-snug text-moon-muted lg:h-[56px]"
+        className="relative mx-auto flex h-[64px] w-full shrink-0 items-center justify-center rounded-lg border border-night-rim/35 bg-night-deep/45 px-3 text-center text-[0.72rem] leading-snug text-moon-muted lg:h-[56px]"
       >
         {emptyHint}
       </div>
@@ -670,7 +662,7 @@ function getTargetActionMeta(
 ): { label: string; buttonClass: string } {
   if (!targetName) {
     return {
-      label: 'Select a Player',
+      label: 'Pick a player',
       buttonClass: 'btn-tab min-h-[44px] px-5 py-2 text-sm opacity-75',
     };
   }
@@ -727,10 +719,6 @@ export function CenterPrompt({
 }: CenterPromptProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
   const isLaptopPlus = useMediaQuery('(min-width: 1024px)');
-  const playerNames = useMemo(
-    () => view.players.map((p) => p.name),
-    [view.players],
-  );
   const [houseCovered, setHouseCovered] = useState(false);
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [selectedDraftCardId, setSelectedDraftCardId] = useState<string | null>(null);
@@ -1038,9 +1026,8 @@ export function CenterPrompt({
         Elimination
       </span>
       <h2 className="font-brush text-xl text-moon-cream">
-        <BrushSafeText text={kill.text} plainWords={playerNames} />
+        <BrushSafeText text={kill.text} />
       </h2>
-      <span className="text-[0.65rem] text-moon-dim">Tap to dismiss</span>
     </button>
   );
 
@@ -1178,12 +1165,11 @@ export function CenterPrompt({
                 <BrushSafeText
                   text={
                     summary.winningHouse
-                      ? `House ${summary.winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} Wins!`
+                      ? `${summary.winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} wins`
                       : summary.mastermindPlayerId
-                        ? 'Ronin Mastermind — No House Wins!'
-                        : 'Total Tie!'
+                        ? 'Ronin wins, no House scores'
+                        : 'Tie'
                   }
-                  plainWords={playerNames}
                 />
               </h2>
               <div className="paper-sheet relative rounded-xl border border-night-rim/55 p-2 text-xs text-moon-cream">
@@ -1226,9 +1212,9 @@ export function CenterPrompt({
         >
           {!sideBySide && (
             <div className="relative shrink-0">
-              {isMyTurn && <YourTurnPill label="Inspect & Confirm" />}
+              {isMyTurn && <YourTurnPill label="Your House" />}
               <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
-                Inspect Your House Card
+                Your House
               </h2>
             </div>
           )}
@@ -1243,7 +1229,7 @@ export function CenterPrompt({
                 cardCount={1}
                 alignTop={!sideBySide}
                 minCardWidthPx={isPhone ? 140 : 195}
-                maxCardWidthPx={isPhone ? phoneHouseTarget : isLaptopPlus ? 230 : 270}
+                maxCardWidthPx={isPhone ? phoneHouseTarget : isLaptopPlus ? 230 : 300}
               >
                 {({ cardWidthPx }) => (
                   <HouseCardFrame
@@ -1262,7 +1248,7 @@ export function CenterPrompt({
           ) : (
             <div className="relative flex flex-1 items-center justify-center">
               <p className="text-xs text-moon-muted">
-                Spectating · Players are viewing their secret House cards.
+                Players are checking their Houses
               </p>
             </div>
           )}
@@ -1282,16 +1268,13 @@ export function CenterPrompt({
                         className="inline-flex items-center gap-1.5 rounded-full border border-gold-bright/80 bg-gold-seal px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-night-deep shadow-[0_2px_0_var(--color-gold-deep),0_4px_14px_rgba(200,162,86,0.35)]"
                       >
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-night-deep" />
-                        Inspect &amp; Confirm
+                        Your House
                       </span>
                     </div>
                   )}
                   <h2 className="font-brush text-2xl leading-tight text-moon-cream">
-                    Inspect Your House Card
+                    Your House
                   </h2>
-                  <p className="mt-1 text-xs leading-snug text-moon-muted">
-                    Tap the card to cover or reveal it. Confirm when ready for the Ninja Draft.
-                  </p>
                 </div>
               )}
 
@@ -1320,10 +1303,10 @@ export function CenterPrompt({
                   className="btn-seal min-h-[44px] px-6 py-2 text-sm"
                 >
                   {prompt.ready
-                    ? 'Ready · Waiting for others…'
+                    ? 'Waiting for others'
                     : isLocked
                       ? 'Confirming…'
-                      : 'Ready for Draft'}
+                      : 'Ready'}
                 </button>
               </div>
             </div>
@@ -1373,10 +1356,10 @@ export function CenterPrompt({
             )}
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
               {prompt.alreadyPicked
-                ? 'Card locked in — waiting for others…'
+                ? 'Waiting for others'
                 : prompt.pickNumber === 1
-                  ? 'Keep one Ninja card, pass two left'
-                  : 'Keep one more card (discard the last)'}
+                  ? 'Keep one, pass the rest'
+                  : 'Keep one more'}
             </h2>
           </div>
 
@@ -1420,10 +1403,6 @@ export function CenterPrompt({
                         <span className="text-gold-bright">
                           {formatCardLabel(lastKept)}
                         </span>
-                        .{' '}
-                        {prompt.pickNumber === 1
-                          ? 'Your second pick comes next.'
-                          : 'Your cards are set.'}
                       </p>
                     )}
                     {stillPickingNames.length > 0 && (
@@ -1447,7 +1426,7 @@ export function CenterPrompt({
                   gapPx={pack.length >= 3 ? 8 : 12}
                   allowTwoPlusOne={isPhone}
                   alignTop={!isLaptopPlus}
-                  maxCardWidthPx={isPhone ? 185 : isLaptopPlus ? 200 : 215}
+                  maxCardWidthPx={isPhone ? 185 : isLaptopPlus ? 200 : 240}
                   testId="draft-card-row"
                 >
                 {({ cardWidthPx, useTwoPlusOne }) =>
@@ -1518,8 +1497,8 @@ export function CenterPrompt({
                 }}
                 emptyHint={
                   self.hand.length > 0 && isPhone
-                    ? `First keep: ${self.hand[0]!.name} · Select a card to read it`
-                    : 'Select a card to read it'
+                    ? `First keep: ${self.hand[0]!.name}`
+                    : ''
                 }
               />
 
@@ -1554,7 +1533,7 @@ export function CenterPrompt({
                       : 'btn-tab min-h-[44px] px-5 py-2 text-sm opacity-75'
                   }
                 >
-                  {selectedCard ? `Keep ${selectedCard.name}` : 'Select a Card'}
+                  {selectedCard ? `Keep ${selectedCard.name}` : 'Keep'}
                 </button>
               </div>
             </>
@@ -1633,17 +1612,17 @@ export function CenterPrompt({
         >
           <div className="relative shrink-0">
             {isMyTurn && (
-              <YourTurnPill label={`${shortPhaseTitle(view.phase)} · Play or Pass`} />
+              <YourTurnPill label={`${shortPhaseTitle(view.phase)}`} />
             )}
-            <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              {!prompt.canAct
-                ? 'Waiting for living players to declare…'
-                : prompt.alreadyDeclared
-                  ? 'Locked in — waiting for others…'
-                  : matchingCards.length > 0
-                    ? 'Play a card or Pass?'
-                    : `You have no ${shortPhaseTitle(view.phase)} card, so pass`}
-            </h2>
+            {(!prompt.canAct || prompt.alreadyDeclared || matchingCards.length === 0) && (
+              <h2 className="font-brush text-base text-moon-cream sm:text-lg">
+                {!prompt.canAct
+                  ? 'Others are choosing'
+                  : prompt.alreadyDeclared
+                    ? 'Waiting for others'
+                    : `No ${shortPhaseTitle(view.phase)} card`}
+              </h2>
+            )}
           </div>
 
           {prompt.canAct && !prompt.alreadyDeclared && (
@@ -1711,11 +1690,7 @@ export function CenterPrompt({
                         </div>
                       )}
                     </SmartCardStage>
-                  ) : (
-                    <p className="text-xs text-moon-muted">
-                      Tap Pass to keep timing hidden from the table.
-                    </p>
-                  )}
+                  ) : null}
                 </div>
               )}
 
@@ -1794,7 +1769,7 @@ export function CenterPrompt({
       );
     }
 
-    // WAITING FOR ACTION WITH NAMED TARGETS — Phase tracker + face-up played card + clear action line + private upcoming card hint
+    // WAITING FOR ACTION WITH NAMED TARGETS — Phase tracker + face-up played card + clear action line
     if (prompt.kind === 'WAITING_FOR_ACTION') {
       const actor = view.players.find((p) => p.id === prompt.actorId);
       const actorName = actor?.name ?? prompt.actorId;
@@ -1802,46 +1777,34 @@ export function CenterPrompt({
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const publicCard = buildPublicDisplayCard(prompt.cardKind, actor);
       const cardLabel = formatCardLabel(publicCard);
-      const curPhaseIdx = getNightPhaseIndex(view.phase);
-      const nextOwnCard =
-        self &&
-        (view.players.find((p) => p.id === self.id)?.alive ?? false) &&
-        curPhaseIdx >= 0
-          ? self.hand.find((c) => {
-              const step = getCardNightStep(c.category);
-              return step !== null && step - 1 > curPhaseIdx;
-            }) ?? null
-          : null;
-      const nextOwnStep = nextOwnCard ? getCardNightStep(nextOwnCard.category) : null;
 
       return (
         <div
           data-testid="waiting-action-panel"
-          className={`paper-panel paper-deckled flex flex-col gap-2 overflow-hidden rounded-2xl border p-3 text-left backdrop-blur-md md:p-4 ${
-            style ? style.border : 'border-night-rim'
-          }`}
+          className={`paper-panel paper-deckled flex flex-col overflow-hidden rounded-2xl border text-left backdrop-blur-md ${
+            isPhone
+              ? 'h-full justify-between gap-3 p-3.5'
+              : 'gap-3 p-4'
+          } ${style ? style.border : 'border-night-rim'}`}
         >
-          <NightPhaseTracker currentPhase={view.phase} />
+          <NightPhaseTracker currentPhase={view.phase} spacious={isPhone} />
 
-          <div className="relative flex items-center gap-3">
+          <div className="relative flex flex-1 items-center gap-3.5">
             <NinjaCardFrame
               card={publicCard}
-              customWidthPx={74}
+              customWidthPx={isPhone ? 110 : 84}
               onClick={() => onExplainCard(publicCard)}
               onExplain={onExplainCard}
             />
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="inline-flex items-center gap-1 text-[0.62rem] font-bold uppercase tracking-widest text-moon-muted">
-                {activeCat && <CategoryIcon category={activeCat} className="h-3 w-3" />}
-                {shortPhaseTitle(view.phase)} · Resolving
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="inline-flex items-center gap-1 text-[0.65rem] font-bold uppercase tracking-widest text-moon-muted">
+                {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5" />}
+                {shortPhaseTitle(view.phase)}
               </p>
-              <h2 className="font-brush text-lg leading-tight text-moon-cream md:text-xl">
-                <BrushSafeText
-                  text={`Waiting for ${actorName}`}
-                  plainWords={playerNames}
-                />
+              <h2 className="font-brush text-xl leading-tight text-moon-cream md:text-2xl">
+                <BrushSafeText text={`Waiting for ${actorName}`} />
               </h2>
-              <p className="text-xs leading-snug text-moon-muted">
+              <p className="text-xs leading-snug text-moon-muted sm:text-sm">
                 <span className="font-bold text-moon-cream">{actorName}</span>{' '}
                 played{' '}
                 <span className="font-bold text-gold-bright">{cardLabel}</span>
@@ -1854,20 +1817,11 @@ export function CenterPrompt({
                     </span>
                   </>
                 ) : (
-                  ' — choosing a target…'
+                  ''
                 )}
               </p>
             </div>
           </div>
-
-          {nextOwnCard && nextOwnStep !== null && (
-            <p
-              data-testid="upcoming-phase-hint"
-              className="relative rounded-lg border border-gold-seal/40 bg-night-deep/65 px-2.5 py-1 text-center text-[11px] font-medium text-gold-bright"
-            >
-              Your {nextOwnCard.name} acts in phase {nextOwnStep}
-            </p>
-          )}
         </div>
       );
     }
@@ -1880,60 +1834,39 @@ export function CenterPrompt({
       const attackCardKind: NinjaCardKind =
         view.phase === 'NIGHT_SHINOBI' ? 'SHINOBI' : 'BLIND_ASSASSIN';
       const publicCard = buildPublicDisplayCard(attackCardKind, attacker);
-      const curPhaseIdx = getNightPhaseIndex(view.phase);
-      const nextOwnCard =
-        self &&
-        (view.players.find((p) => p.id === self.id)?.alive ?? false) &&
-        curPhaseIdx >= 0
-          ? self.hand.find((c) => {
-              const step = getCardNightStep(c.category);
-              return step !== null && step - 1 > curPhaseIdx;
-            }) ?? null
-          : null;
-      const nextOwnStep = nextOwnCard ? getCardNightStep(nextOwnCard.category) : null;
 
       return (
         <div
           data-testid="waiting-action-panel"
-          className="paper-panel paper-deckled flex flex-col gap-2 overflow-hidden rounded-2xl border-2 border-seal-crimson/80 p-3 text-left backdrop-blur-md md:p-4"
+          className={`paper-panel paper-deckled flex flex-col overflow-hidden rounded-2xl border-2 border-seal-crimson/80 text-left backdrop-blur-md ${
+            isPhone ? 'h-full justify-between gap-3 p-3.5' : 'gap-3 p-4'
+          }`}
         >
-          <NightPhaseTracker currentPhase={view.phase} />
+          <NightPhaseTracker currentPhase={view.phase} spacious={isPhone} />
 
-          <div className="relative flex items-center gap-3">
+          <div className="relative flex flex-1 items-center gap-3.5">
             <NinjaCardFrame
               card={publicCard}
-              customWidthPx={74}
+              customWidthPx={isPhone ? 110 : 84}
               onClick={() => onExplainCard(publicCard)}
               onExplain={onExplainCard}
             />
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="inline-flex items-center gap-1 text-[0.62rem] font-bold uppercase tracking-widest text-rose-200">
-                <CategoryIcon category="REACTION" className="h-3 w-3" />
-                Reaction Window
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="inline-flex items-center gap-1 text-[0.65rem] font-bold uppercase tracking-widest text-rose-200">
+                <CategoryIcon category="REACTION" className="h-3.5 w-3.5" />
+                Reaction
               </p>
-              <h2 className="font-brush text-lg leading-tight text-moon-cream md:text-xl">
-                <BrushSafeText
-                  text={`Waiting for ${targetName}`}
-                  plainWords={playerNames}
-                />
+              <h2 className="font-brush text-xl leading-tight text-moon-cream md:text-2xl">
+                <BrushSafeText text={`Waiting for ${targetName}`} />
               </h2>
-              <p className="text-xs leading-snug text-moon-muted">
+              <p className="text-xs leading-snug text-moon-muted sm:text-sm">
                 <span className="font-bold text-gold-bright">{attackerName}</span>{' '}
-                attacked{' '}
+                attacks{' '}
                 <span className="font-bold text-moon-cream">{targetName}</span>{' '}
                 with {formatCardLabel(publicCard)}
               </p>
             </div>
           </div>
-
-          {nextOwnCard && nextOwnStep !== null && (
-            <p
-              data-testid="upcoming-phase-hint"
-              className="relative rounded-lg border border-gold-seal/40 bg-night-deep/65 px-2.5 py-1 text-center text-[11px] font-medium text-gold-bright"
-            >
-              Your {nextOwnCard.name} acts in phase {nextOwnStep}
-            </p>
-          )}
         </div>
       );
     }
@@ -1969,11 +1902,10 @@ export function CenterPrompt({
       return (
         <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-seal-crimson p-2.5 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md md:p-3">
           <div className="relative shrink-0">
-            <YourTurnPill label="Under Attack · React!" />
+            <YourTurnPill label="Under Attack" />
             <h2 className="font-brush text-base text-moon-cream sm:text-xl">
               <BrushSafeText
-                text={`${nameOf(view.players, prompt.attackerId)} chose to KILL you!`}
-                plainWords={playerNames}
+                text={`${nameOf(view.players, prompt.attackerId)} attacks you`}
               />
             </h2>
           </div>
@@ -2020,7 +1952,7 @@ export function CenterPrompt({
           ) : (
             <div className="relative flex flex-1 items-center justify-center">
               <p className="paper-sheet rounded-lg border border-night-rim/50 px-3 py-2 text-xs text-moon-muted">
-                You have no reaction card. Tap Accept Fate to resolve.
+                {nameOf(view.players, prompt.attackerId)} attacks you
               </p>
             </div>
           )}
@@ -2064,7 +1996,7 @@ export function CenterPrompt({
               }
               className="btn-seal-crimson min-h-[44px] px-5 py-2 text-sm"
             >
-              {reactCards.length > 0 ? 'Do Not React (Die)' : 'Accept Fate'}
+              OK
             </button>
           </div>
         </div>
@@ -2111,9 +2043,9 @@ export function CenterPrompt({
           } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Choose Target" />
+            <YourTurnPill label="Pick a Player" />
             <h2 className="font-brush text-lg text-moon-cream">
-              Choose a player
+              Pick a player
             </h2>
           </div>
 
@@ -2123,8 +2055,10 @@ export function CenterPrompt({
             <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-2">
               <p className="text-xs text-moon-muted">
                 {chosenPlayer
-                  ? `Selected: ${chosenPlayer.id === playerId ? 'You (Warning: self-target!)' : chosenPlayer.name}`
-                  : 'Click a highlighted seat around the table to select a target.'}
+                  ? chosenPlayer.id === playerId
+                    ? 'You'
+                    : chosenPlayer.name
+                  : 'Pick a player'}
               </p>
             </div>
           ) : (
@@ -2189,7 +2123,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label={`Pick Two (${selectedTargets.length}/2)`} />
             <h2 className="font-brush text-lg text-moon-cream">
-              Select two distinct players
+              Pick two players
             </h2>
           </div>
 
@@ -2199,10 +2133,10 @@ export function CenterPrompt({
             <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
               <p className="text-xs text-moon-muted">
                 {nameA && nameB
-                  ? `Selected: ${nameA} and ${nameB}`
+                  ? `${nameA} and ${nameB}`
                   : nameA
-                    ? `First target: ${nameA} — click one more seat around the table.`
-                    : 'Click two highlighted seats around the table.'}
+                    ? 'Pick one more'
+                    : 'Pick a player'}
               </p>
             </div>
           ) : (
@@ -2239,7 +2173,7 @@ export function CenterPrompt({
               }
               className="btn-seal min-h-[44px] px-5 py-2 text-sm"
             >
-              {nameA && nameB ? `Look at ${nameA} & ${nameB}` : 'Select Two Players'}
+              {nameA && nameB ? `Look at ${nameA} & ${nameB}` : 'Pick two players'}
             </button>
           </div>
         </div>
@@ -2356,9 +2290,9 @@ export function CenterPrompt({
           className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:gap-2 md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Grave Digger · Recover" />
+            <YourTurnPill label="Grave Digger" />
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              Pick one discarded card to play or keep
+              Pick a card
             </h2>
           </div>
 
@@ -2459,7 +2393,7 @@ export function CenterPrompt({
                 disabled
                 className="btn-tab min-h-[44px] px-5 py-2 text-sm opacity-75"
               >
-                Select a Card
+                Keep
               </button>
             )}
           </div>
@@ -2477,7 +2411,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Troublemaker · Expose?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              <BrushSafeText text={`${targetName}'s House`} plainWords={playerNames} />
+              <BrushSafeText text={`${targetName}'s House`} />
             </h2>
           </div>
 
@@ -2533,9 +2467,9 @@ export function CenterPrompt({
           className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Spirit Merchant · Inspect" />
+            <YourTurnPill label="Spirit Merchant" />
             <h2 className="font-brush text-lg text-moon-cream">
-              Pick a player to inspect
+              Pick a player
             </h2>
           </div>
 
@@ -2544,9 +2478,7 @@ export function CenterPrompt({
           {isLaptopPlus ? (
             <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
               <p className="text-xs text-moon-muted">
-                {activeTarget
-                  ? `Inspecting: ${activeTarget.name} (click another seat to switch)`
-                  : 'Click a highlighted seat around the table.'}
+                {activeTarget ? activeTarget.name : 'Pick a player'}
               </p>
             </div>
           ) : (
@@ -2631,7 +2563,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant · Swap?" />
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              <BrushSafeText text={summaryLine} plainWords={playerNames} />
+              <BrushSafeText text={summaryLine} />
             </h2>
           </div>
 
@@ -2732,9 +2664,9 @@ export function CenterPrompt({
           className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Thief · Steal Honor" />
+            <YourTurnPill label="Thief" />
             <h2 className="font-brush text-lg text-moon-cream">
-              Choose a player to steal from
+              Pick a player
             </h2>
           </div>
 
@@ -2743,9 +2675,7 @@ export function CenterPrompt({
           {isLaptopPlus ? (
             <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
               <p className="text-xs text-moon-muted">
-                {chosenThiefTarget
-                  ? `Stealing from ${chosenThiefTarget.name} (${chosenThiefTarget.tokenCount} tokens)`
-                  : 'Click a highlighted seat around the table, or decline.'}
+                {chosenThiefTarget ? chosenThiefTarget.name : 'Pick a player'}
               </p>
             </div>
           ) : (
@@ -2820,7 +2750,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Shinobi · Kill or Spare?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              <BrushSafeText text={`${targetName}'s House`} plainWords={playerNames} />
+              <BrushSafeText text={`${targetName}'s House`} />
             </h2>
           </div>
 

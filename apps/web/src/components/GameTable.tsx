@@ -163,22 +163,13 @@ function buildStatusLineText(view: PlayerGameView, compact: boolean): string {
         : `${phaseLabel}: ${actor} is choosing`;
     }
     if (pr.kind === 'WAITING_FOR_REACTION') {
-      return `Waiting on ${nameOf(pr.targetId)} to react`;
+      return `Waiting on ${nameOf(pr.targetId)}`;
     }
     if (pr.kind === 'REACT_TO_KILL') {
-      return compact
-        ? 'Your turn: react now'
-        : `${nameOf(pr.attackerId)} attacked you — react now`;
+      return 'Your turn';
     }
     if (pr.kind === 'DECLARE_PHASE') {
-      if (compact) {
-        return pr.alreadyDeclared
-          ? 'Locked in · waiting'
-          : 'Your turn: play or pass';
-      }
-      return pr.alreadyDeclared
-        ? `${shortPhaseTitle(view.phase)}: locked in, waiting for others`
-        : `${shortPhaseTitle(view.phase)}: play a card or pass`;
+      return pr.alreadyDeclared ? 'Waiting for others' : 'Your turn';
     }
     if (pr.kind === 'PHASE_BEAT') {
       return pr.beat === 'ANNOUNCE'
@@ -196,9 +187,7 @@ function buildStatusLineText(view: PlayerGameView, compact: boolean): string {
       pr.kind === 'THIEF_STEAL' ||
       pr.kind === 'SHINOBI_DECIDE_KILL'
     ) {
-      return compact
-        ? 'Your turn: choose now'
-        : `${shortPhaseTitle(view.phase)}: your turn to choose`;
+      return 'Your turn';
     }
   }
 
@@ -309,9 +298,12 @@ export function GameTable({
   const [explainCard, setExplainCard] = useState<NinjaCard | null>(initialExplainCard);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [ownHouseHidden, setOwnHouseHidden] = useState(false);
-  // Private client-only per-seat guesses (never transmitted to server; cleared every round)
+  // Private client-only per-seat guesses & free-text notes (never transmitted to server; cleared every round)
   const [seatGuesses, setSeatGuesses] = useState<Record<string, SeatGuess>>({});
+  const [seatNoteTexts, setSeatNoteTexts] = useState<Record<string, string>>({});
   const [activeNotesPlayerId, setActiveNotesPlayerId] = useState<string | null>(null);
+  // Controlled admin bar visibility so "Show admin bar" sits cleanly in the top header row with zero UI overlap
+  const [adminBarHidden, setAdminBarHidden] = useState<boolean>(isPreviewFrame);
   // Queued 4-second kill/honor toasts
   const [toastQueue, setToastQueue] = useState<ToastNotice[]>([]);
 
@@ -370,12 +362,13 @@ export function GameTable({
     view.phase !== 'GAME_OVER' &&
     (!isDawnRecapPhase || recapDismissedRound === lastCompletedNight.round);
 
-  // Clear private seat guesses automatically whenever a new round starts
+  // Clear private seat guesses & notes automatically whenever a new round starts
   const prevRoundRef = useRef(view.roundNumber);
   useEffect(() => {
     if (view.roundNumber !== prevRoundRef.current) {
       prevRoundRef.current = view.roundNumber;
       setSeatGuesses({});
+      setSeatNoteTexts({});
     }
   }, [view.roundNumber]);
 
@@ -491,6 +484,18 @@ export function GameTable({
         delete next[targetPlayerId];
       } else {
         next[targetPlayerId] = guess;
+      }
+      return next;
+    });
+  };
+
+  const handleSetNoteText = (targetPlayerId: string, text: string) => {
+    setSeatNoteTexts((prev) => {
+      const next = { ...prev };
+      if (!text.trim()) {
+        delete next[targetPlayerId];
+      } else {
+        next[targetPlayerId] = text;
       }
       return next;
     });
@@ -687,14 +692,16 @@ export function GameTable({
           roomCode={view.roomCode}
           testMeta={testMeta}
           isPreviewFrame={isPreviewFrame}
+          barHidden={adminBarHidden}
+          onSetBarHidden={setAdminBarHidden}
           onSendTestMessage={onSendTestMessage}
         />
       )}
 
-      {/* Top HUD Bar — single row on phones with concise phase name + Intel badge + "⋯" menu */}
+      {/* Top HUD Bar — single row on phones; fixed 48px height on md+ so header never shifts table height by even 1px */}
       <header
         data-testid="game-header"
-        className={`safe-top relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors md:px-3 md:py-2 ${
+        className={`safe-top relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors md:h-[48px] md:px-3 md:py-0 ${
           myTurn
             ? 'border-gold-seal/70 bg-night-indigo/92'
             : 'border-night-rim/50 bg-night-indigo/86'
@@ -720,6 +727,18 @@ export function GameTable({
               R{view.roundNumber} · {phaseTitle(view.phase)}
             </span>
           </span>
+
+          {testMeta?.enabled && adminBarHidden && (
+            <button
+              type="button"
+              data-testid="show-admin-bar-btn"
+              onClick={() => setAdminBarHidden(false)}
+              className="btn-tab btn-tab-gold shrink-0 px-2 py-0.5 text-[0.65rem]"
+            >
+              <span className="md:hidden">Admin</span>
+              <span className="hidden md:inline">Show admin bar</span>
+            </button>
+          )}
 
           {canReopenNightRecap && (
             <button
@@ -851,7 +870,19 @@ export function GameTable({
                 data-testid="mobile-header-menu"
                 className="paper-panel absolute top-full right-0 z-50 mt-1.5 flex w-44 flex-col gap-1 rounded-xl border border-gold-seal/55 p-2 shadow-2xl md:hidden"
               >
-                {canReopenNightRecap && (
+                {testMeta?.enabled && adminBarHidden && (
+            <button
+              type="button"
+              data-testid="show-admin-bar-btn"
+              onClick={() => setAdminBarHidden(false)}
+              className="btn-tab btn-tab-gold shrink-0 px-2 py-0.5 text-[0.65rem]"
+            >
+              <span className="md:hidden">Admin</span>
+              <span className="hidden md:inline">Show admin bar</span>
+            </button>
+          )}
+
+          {canReopenNightRecap && (
                   <button
                     type="button"
                     onClick={() => {
@@ -923,10 +954,10 @@ export function GameTable({
         </div>
       </header>
 
-      {/* Identical one-row Status Line in every state; on phones ALWAYS carries your House & Honor chips */}
+      {/* Identical one-row Status Line (fixed 30px height so table never shifts by even 1px between phases) */}
       <div
         data-testid="status-line"
-        className="relative z-20 flex shrink-0 items-center justify-between gap-1.5 border-b border-night-rim/40 bg-night-deep/80 px-2.5 py-1 text-[0.7rem] text-moon-muted backdrop-blur-sm md:px-3"
+        className="relative z-20 flex h-[30px] shrink-0 items-center justify-between gap-1.5 border-b border-night-rim/40 bg-night-deep/80 px-2.5 text-[0.7rem] text-moon-muted backdrop-blur-sm md:px-3"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {view.submissionProgress && !isPhone && (
@@ -1047,6 +1078,118 @@ export function GameTable({
             log={view.log}
             compactTablet={isTabletLandscape}
             onOpenFullLog={() => openDrawer('events')}
+            handSlot={
+              isLaptop ? (
+                <div
+                  data-testid="laptop-side-hand"
+                  className="flex h-[252px] shrink-0 flex-col justify-between border-t border-night-rim/55 bg-night-deep/65 px-3 py-2.5"
+                >
+                  {self ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[0.64rem] font-extrabold uppercase tracking-[0.16em] text-moon-dim">
+                          Your Hand
+                        </span>
+                        <motion.div
+                          key={self.totalHonor}
+                          initial={{ scale: 1.2 }}
+                          animate={{ scale: 1 }}
+                          transition={{ duration: 0.25 }}
+                          className="inline-flex items-center gap-1 text-xs text-gold-bright"
+                        >
+                          <ShurikenTokenIcon className="h-3.5 w-3.5" />
+                          <span className="font-bold">{self.totalHonor} pts</span>
+                          {self.tokens.length > 0 && (
+                            <span className="text-[0.68rem] text-moon-dim">
+                              ({self.tokens.join('+')})
+                            </span>
+                          )}
+                        </motion.div>
+                      </div>
+
+                      <div className="flex items-center">
+                        <button
+                          type="button"
+                          data-testid="side-hand-house-chip"
+                          onClick={() => {
+                            soundManager.play('house-flip');
+                            setOwnHouseHidden((h) => !h);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs font-bold shadow-sm transition ${
+                            self.houseInspectionLocked && !self.seenHouseCard
+                              ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
+                              : ownHouseHidden || !self.seenHouseCard
+                                ? 'border-night-rim bg-night-slate text-moon-muted'
+                                : houseBadgeClass(self.seenHouseCard)
+                          }`}
+                        >
+                          {self.seenHouseCard && !ownHouseHidden && (
+                            <HouseIcon house={self.seenHouseCard.house} className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {self.houseInspectionLocked && !self.seenHouseCard
+                              ? 'House: Covered'
+                              : ownHouseHidden
+                                ? 'House: Hidden'
+                                : self.seenHouseCard
+                                  ? `House: ${formatHouse(self.seenHouseCard)}`
+                                  : 'House: —'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div
+                        data-testid="hand-card-tray"
+                        className="flex h-[166px] items-center justify-between gap-2"
+                      >
+                        {self.hand.length > 2
+                          ? self.hand.map((card) => (
+                              <NinjaCardFrame
+                                key={card.id}
+                                card={card}
+                                customWidthPx={82}
+                                enableHoverZoom
+                                hoverPreviewSide="left"
+                                onClick={() => setExplainCard(card)}
+                                onExplain={setExplainCard}
+                              />
+                            ))
+                          : [0, 1].map((slotIdx) => {
+                              const card = self.hand[slotIdx] ?? null;
+                              if (card) {
+                                return (
+                                  <NinjaCardFrame
+                                    key={card.id}
+                                    card={card}
+                                    customWidthPx={118}
+                                    enableHoverZoom
+                                    hoverPreviewSide="left"
+                                    onClick={() => setExplainCard(card)}
+                                    onExplain={setExplainCard}
+                                  />
+                                );
+                              }
+                              return (
+                                <div
+                                  key={`empty-slot-${slotIdx}`}
+                                  data-testid={`side-hand-empty-slot-${slotIdx}`}
+                                  style={{ width: '118px', height: '165px' }}
+                                  className="flex shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-night-rim/55 bg-night-indigo/40 text-center text-xs font-semibold text-moon-dim"
+                                >
+                                  {slotIdx === 0 ? '1st pick' : '2nd pick'}
+                                </div>
+                              );
+                            })}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-center text-xs text-moon-muted">
+                      Spectating · Public view
+                    </div>
+                  )}
+                </div>
+              ) : undefined
+            }
           />
         )}
       </div>
@@ -1062,10 +1205,11 @@ export function GameTable({
       )}
 
       {/* Bottom Hand Tray:
+          - Laptop (>= 1024px): removed (hand lives permanently inside the right side panel!)
           - Phones in focus mode: hidden
           - Phones in waiting mode: compact 64px card thumbnail bar (House & points stay in status line)
-          - Laptop/Tablet (md+): House, points & cards grouped on the left; 56px tall when hand is empty */}
-      {!phoneFocusMode && (
+          - Tablet (768–1023px): House, points & cards grouped on the left */}
+      {!phoneFocusMode && !isLaptop && (
         <footer
           data-testid="bottom-hand-tray"
           className={`safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/92 px-3 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md ${
@@ -1262,6 +1406,12 @@ export function GameTable({
             ? (notesByPlayerId[activeNotesPlayerId] ?? null)
             : null
         }
+        variant={isLaptop ? 'modal' : 'sheet'}
+        isSelf={activeNotesPlayerId !== null && activeNotesPlayerId === playerId}
+        noteText={
+          activeNotesPlayerId ? (seatNoteTexts[activeNotesPlayerId] ?? '') : ''
+        }
+        onSetNoteText={handleSetNoteText}
         onSetGuess={handleSetGuess}
         onClose={() => setActiveNotesPlayerId(null)}
       />

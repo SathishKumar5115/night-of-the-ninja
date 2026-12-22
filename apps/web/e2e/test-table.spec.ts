@@ -259,7 +259,12 @@ async function startTestTableServer(port = 8789) {
   await new Promise<void>((resolve) => httpServer.listen(port, '127.0.0.1', resolve));
   return {
     close: async () => {
-      for (const r of rooms.values()) r.storage.dispose();
+      for (const r of rooms.values()) {
+        r.storage.dispose();
+        for (const c of r.conns) c.close();
+      }
+      for (const client of wss.clients) client.terminate();
+      httpServer.closeAllConnections?.();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     },
@@ -355,8 +360,45 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
     await expect(firstBotModeBtn).toHaveText('Manual');
 
     // Ready Sensei on House View -> Auto bots already readied -> enters Draft Pick 1
-    await page.getByRole('button', { name: 'Ready for Draft' }).click();
+    await page.getByRole('button', { name: 'Ready', exact: true }).click();
     await expect(page.getByText(/Draft Pick 1\/2/)).toBeVisible({ timeout: 8_000 });
+
+    // Prompt 09 Section 1: Measure laptop table/center/side-hand dimensions BEFORE pick 1, AFTER pick 1, and AFTER pick 2 at 1366x768 & 1536x776!
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1536, height: 776 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(120);
+      const dims = await page.evaluate(() => {
+        const tbl = document.querySelector('[data-testid="seat-table-container"]')?.getBoundingClientRect();
+        const ctr = document.querySelector('[data-testid="table-center-panel"]')?.getBoundingClientRect();
+        const hand = document.querySelector('[data-testid="laptop-side-hand"]')?.getBoundingClientRect();
+        return {
+          tblH: Math.round(tbl?.height ?? 0),
+          ctrW: Math.round(ctr?.width ?? 0),
+          ctrH: Math.round(ctr?.height ?? 0),
+          handH: Math.round(hand?.height ?? 0),
+        };
+      });
+      expect(dims.handH).toBe(252);
+      expect(dims.tblH).toBeGreaterThan(550);
+    }
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.waitForTimeout(120);
+    const measureLayout = () =>
+      page.evaluate(() => {
+        const tbl = document.querySelector('[data-testid="seat-table-container"]')?.getBoundingClientRect();
+        const ctr = document.querySelector('[data-testid="table-center-panel"]')?.getBoundingClientRect();
+        const hand = document.querySelector('[data-testid="laptop-side-hand"]')?.getBoundingClientRect();
+        return {
+          tblH: Math.round(tbl?.height ?? 0),
+          ctrW: Math.round(ctr?.width ?? 0),
+          ctrH: Math.round(ctr?.height ?? 0),
+          handH: Math.round(hand?.height ?? 0),
+        };
+      });
+    const beforePick1 = await measureLayout();
 
     // Pick 1 for Sensei (first tap selects & shows rules, button confirms), then Follow switches to Manual Bot 2!
     await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
@@ -371,11 +413,79 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
     await botCard.click();
     await expect(page.getByText(/Draft Pick 2\/2/)).toBeVisible({ timeout: 8_000 });
 
+    // After Pick 1 (Sensei now holds 1 card in side panel): table, center, and hand heights are IDENTICAL!
+    const afterPick1 = await measureLayout();
+    expect(afterPick1).toEqual(beforePick1);
+
+    // Pick 2 for Sensei + Manual Bot 2 -> enters Night (Sensei now holds 2 cards in side panel)
+    await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
+    await page.getByTestId('prompt-primary-btn').click();
+    await page.waitForTimeout(250);
+    const botCard2 = page.locator('[data-testid="draft-card-row"] [data-card-kind]').first();
+    if (await botCard2.isVisible().catch(() => false)) {
+      await botCard2.click();
+      await botCard2.click();
+      await page.waitForTimeout(300);
+    }
+    const afterPick2 = await measureLayout();
+    expect(afterPick2).toEqual(beforePick1);
+
+    // Hover a kept card in the laptop right side panel -> hover preview opens to the LEFT inside the window!
+    const sideCard = page.locator('[data-testid="laptop-side-hand"] [data-card-kind]').first();
+    await expect(sideCard).toBeVisible();
+    await sideCard.hover();
+    const hoverPreview = page.getByTestId('desktop-card-hover-preview');
+    await expect(hoverPreview).toBeVisible({ timeout: 1_500 });
+    const hpBox = await hoverPreview.boundingBox();
+    expect(hpBox).not.toBeNull();
+    expect(hpBox!.x).toBeGreaterThanOrEqual(0);
+    expect(hpBox!.y).toBeGreaterThanOrEqual(0);
+    expect(hpBox!.x + hpBox!.width).toBeLessThanOrEqual(1366);
+    expect(hpBox!.y + hpBox!.height).toBeLessThanOrEqual(768);
+
+    // Check 1536x776 stability too with 2 cards held vs side-hand fixed height
+    await page.setViewportSize({ width: 1536, height: 776 });
+    await page.waitForTimeout(120);
+    const wideWith2Cards = await measureLayout();
+    expect(wideWith2Cards.handH).toBe(252);
+
     // Fast-forward to Round 2 via "Next Round" button
     await page.getByTestId('test-next-round-btn').click();
-    await expect(page.getByText(/Inspect Your House Card|Final Standings/)).toBeVisible({
+    await expect(page.getByRole('heading', { name: /Your House|Final Standings/ })).toBeVisible({
       timeout: 12_000,
     });
+
+    // Check "Show admin bar" pill in header overlaps ZERO sibling data-testid elements at 360x740, 390x844, 768x1024, 1366x768
+    await page.getByTestId('hide-admin-bar-btn').click();
+    for (const vp of [
+      { width: 360, height: 740 },
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1366, height: 768 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(120);
+      const overlaps = await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="show-admin-bar-btn"]');
+        if (!btn) return ['MISSING'];
+        const b = btn.getBoundingClientRect();
+        const hits: string[] = [];
+        for (const el of Array.from(document.querySelectorAll('[data-testid]'))) {
+          if (el === btn || el.contains(btn) || btn.contains(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          const ix = Math.max(0, Math.min(b.right, r.right) - Math.max(b.left, r.left));
+          const iy = Math.max(0, Math.min(b.bottom, r.bottom) - Math.max(b.top, r.top));
+          if (ix > 1 && iy > 1) {
+            hits.push(`${el.getAttribute('data-testid')} (${Math.round(ix)}x${Math.round(iy)})`);
+          }
+        }
+        return hits;
+      });
+      expect(overlaps, `show-admin-bar-btn overlap at ${vp.width}x${vp.height}`).toEqual([]);
+    }
+    await page.getByTestId('show-admin-bar-btn').click();
+    await page.setViewportSize({ width: 1366, height: 768 });
 
     // Open all 4 Device Preview sizes (admin bar is hidden by default inside previews, scaled to fit with zero scrollbars!)
     await page.setViewportSize({ width: 1366, height: 768 });

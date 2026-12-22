@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import type { PublicLogEntry } from '@notn/shared';
 import {
@@ -12,8 +12,10 @@ import {
 interface DesktopRecentEventsProps {
   log: PublicLogEntry[];
   onOpenFullLog: () => void;
-  /** True on tablet landscape (240px); false on laptop >=1024px (>=256px) */
+  /** True on tablet landscape (240px); false on laptop >=1024px (288px) */
   compactTablet?: boolean;
+  /** Fixed-height hand section anchored at the bottom of the laptop side panel */
+  handSlot?: ReactNode;
 }
 
 interface MobileRecentEventsProps {
@@ -51,6 +53,7 @@ export function DesktopRecentEventsColumn({
   log,
   onOpenFullLog,
   compactTablet = false,
+  handSlot,
 }: DesktopRecentEventsProps) {
   const filtered = log.filter((e) => !isSystemNoiseLog(e));
   const recent = [...filtered].reverse().slice(0, 10);
@@ -87,11 +90,11 @@ export function DesktopRecentEventsColumn({
     <aside
       data-testid="desktop-recent-events"
       aria-label="Recent Events"
-      className={`relative z-20 flex shrink-0 flex-col border-l border-night-rim/55 bg-night-indigo/90 backdrop-blur-md ${
-        compactTablet ? 'w-[240px]' : 'w-64 xl:w-72'
+      className={`relative z-20 flex h-full min-h-0 shrink-0 flex-col border-l border-night-rim/55 bg-night-indigo/90 backdrop-blur-md ${
+        compactTablet ? 'w-[240px]' : 'w-[288px]'
       }`}
     >
-      <div className="flex items-center justify-between gap-1.5 border-b border-night-rim/45 px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-night-rim/45 px-3 py-2">
         <span className="text-[0.68rem] font-bold uppercase tracking-wider text-gold-bright">
           Recent Events
         </span>
@@ -104,7 +107,8 @@ export function DesktopRecentEventsColumn({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+      {/* Latest events that fit cleanly without a visible scrollbar; Full Log shows everything */}
+      <div className="min-h-0 flex-1 overflow-hidden px-2.5 py-2">
         {groups.length === 0 ? (
           <p className="px-1 py-2 text-xs text-moon-dim">No events yet.</p>
         ) : (
@@ -149,6 +153,8 @@ export function DesktopRecentEventsColumn({
           </div>
         )}
       </div>
+
+      {handSlot}
     </aside>
   );
 }
@@ -185,7 +191,7 @@ export function MobileRecentEventsStrip({
             </span>
           )}
           <span className="truncate font-medium">
-            {latest ? formatCompactLog(latest) : 'No events yet — tap for log'}
+            {latest ? formatCompactLog(latest) : ''}
           </span>
         </div>
         <span className="shrink-0 text-[0.6rem] font-bold uppercase tracking-wider text-gold-bright/90">
@@ -200,7 +206,7 @@ export function MobileRecentEventsStrip({
       role="button"
       tabIndex={0}
       data-testid="mobile-latest-event"
-      aria-label="Recent events. Tap or swipe up to open full log."
+      aria-label="Recent events. Open full log."
       onClick={onOpenFullLog}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -226,12 +232,12 @@ export function MobileRecentEventsStrip({
           Recent Events
         </span>
         <span className="text-[0.6rem] font-bold uppercase tracking-wider text-gold-bright/90">
-          Swipe up / Tap for log ▴
+          Log ▴
         </span>
       </div>
 
       {recent.length === 0 ? (
-        <p className="text-[0.7rem] text-moon-dim">No events yet — tap to view log</p>
+        <p className="text-[0.7rem] text-moon-dim">No events yet</p>
       ) : (
         <ul className="space-y-1">
           {recent.map((entry, idx) => (

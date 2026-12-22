@@ -25,6 +25,9 @@ interface TestTableBarProps {
   roomCode: string;
   testMeta: TestTableMeta;
   isPreviewFrame?: boolean;
+  /** Controlled by GameTable so the "Show admin bar" pill lives cleanly in the top header with zero overlap */
+  barHidden?: boolean;
+  onSetBarHidden?: (hidden: boolean) => void;
   onSendTestMessage: (msg: TestMsg) => void;
 }
 
@@ -32,11 +35,20 @@ export function TestTableBar({
   roomCode,
   testMeta,
   isPreviewFrame = false,
+  barHidden: controlledHidden,
+  onSetBarHidden,
   onSendTestMessage,
 }: TestTableBarProps) {
   const [followAction, setFollowAction] = useState(true);
-  // Device previews hide the admin bar by default so the admin sees the exact player screen
-  const [barHidden, setBarHidden] = useState(isPreviewFrame);
+  const [internalHidden, setInternalHidden] = useState(isPreviewFrame);
+  const barHidden = controlledHidden ?? internalHidden;
+  const setBarHidden = (next: boolean) => {
+    if (onSetBarHidden) {
+      onSetBarHidden(next);
+    } else {
+      setInternalHidden(next);
+    }
+  };
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewPreset, setPreviewPreset] = useState<
     (typeof DEVICE_PREVIEW_PRESETS)[number] | null
@@ -74,17 +86,9 @@ export function TestTableBar({
       ? `${window.location.origin}/?room=${encodeURIComponent(roomCode)}&preview=1`
       : `/?room=${encodeURIComponent(roomCode)}&preview=1`;
 
+  // When hidden, GameTable renders the non-overlapping "Show admin bar" pill inside the top header row
   if (barHidden) {
-    return (
-      <button
-        type="button"
-        data-testid="show-admin-bar-btn"
-        onClick={() => setBarHidden(false)}
-        className="fixed bottom-1.5 left-1.5 z-50 rounded-full border border-gold-seal/65 bg-night-deep/85 px-2.5 py-1 text-[10px] font-bold text-gold-bright opacity-65 shadow-lg backdrop-blur-xs transition hover:opacity-100"
-      >
-        Show admin bar
-      </button>
-    );
+    return null;
   }
 
   return (

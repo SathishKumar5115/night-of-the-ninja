@@ -303,7 +303,7 @@ export function advanceResolutionQueue(state: GameState, nowMs: number): void {
           appendLog(
             state,
             nowMs,
-            `No player has more Honor tokens than ${actor.name}.`,
+            `${actor.name}'s Thief finds no one to steal from`,
           );
           continue;
         }
@@ -411,7 +411,7 @@ function openReactionWindow(
   appendLog(
     state,
     nowMs,
-    `${attacker.name} (${sourceCard.name}) targeted ${target.name} to KILL!`,
+    `${attacker.name}'s ${sourceCard.name} attacks ${target.name}`,
   );
 }
 
@@ -508,11 +508,6 @@ export function handleSelectTarget(
       appendLog(
         state,
         nowMs,
-        `${actor.name} (Troublemaker) is inspecting ${target.name}'s House...`,
-      );
-      appendLog(
-        state,
-        nowMs,
         `Troublemaker peek: ${target.name} is ${formatHouseCard(target.houseCard!)}.`,
         { only: [actor.id] },
       );
@@ -527,8 +522,8 @@ export function handleSelectTarget(
         state,
         nowMs,
         actor.id === target.id
-          ? `${actor.name} (Judge) killed themselves! (Reactions cannot stop the Judge.)`
-          : `${actor.name} (Judge) killed ${target.name}! (Reactions cannot stop the Judge.)`,
+          ? `${actor.name}'s Judge kills themselves`
+          : `${actor.name}'s Judge kills ${target.name}`,
       );
       markPlayedCardResolved(state, pending.card.id);
       advanceResolutionQueue(state, nowMs);
@@ -564,11 +559,6 @@ export function handleSelectTarget(
       };
       state.deadline = playerStepDeadline(state, nowMs, state.settings.resolveActionMs);
       bumpStepId(state);
-      appendLog(
-        state,
-        nowMs,
-        `${actor.name} (Shinobi) is inspecting ${target.name}...`,
-      );
       appendLog(
         state,
         nowMs,
@@ -857,13 +847,13 @@ export function handleTroublemakerDecide(
     appendLog(
       state,
       nowMs,
-      `${actor.name} (Troublemaker) revealed ${target.name}'s House: ${formatHouseCard(target.houseCard!)}!`,
+      `${actor.name}'s Troublemaker exposes ${target.name}: ${formatHouseCard(target.houseCard!)}`,
     );
   } else {
     appendLog(
       state,
       nowMs,
-      `${actor.name} (Troublemaker) inspected ${target.name}'s House and kept it hidden.`,
+      `${actor.name}'s Troublemaker looks at ${target.name}'s House and keeps it hidden`,
     );
   }
 
@@ -1149,7 +1139,7 @@ export function handleShinobiDecide(
   }
 
   if (!kill) {
-    appendLog(state, nowMs, `${actor.name} (Shinobi) chose to spare ${target.name}.`);
+    appendLog(state, nowMs, `${actor.name}'s Shinobi spares ${target.name}`);
     markPlayedCardResolved(state, pending.card.id);
     advanceResolutionQueue(state, nowMs);
     return { ok: true, state };
@@ -1210,8 +1200,8 @@ export function handleReactToKill(
         state,
         nowMs,
         target.id === attacker.id
-          ? `${target.name} revealed Mirror Monk on their own attack and was KILLED!`
-          : `${target.name} revealed Mirror Monk! ${attacker.name} was KILLED instead!`,
+          ? `${target.name}'s Mirror Monk turns their own attack back. ${target.name} dies.`
+          : `${target.name}'s Mirror Monk turns it back. ${attacker.name} dies.`,
       );
     } else if (chosen.kind === 'MARTYR') {
       target.alive = false;
@@ -1229,9 +1219,7 @@ export function handleReactToKill(
       appendLog(
         state,
         nowMs,
-        target.id === attacker.id
-          ? `${target.name} revealed Martyr on their own attack, died, and gained an Honor token!`
-          : `${target.name} revealed Martyr! They were killed by ${attacker.name}, but gained an Honor token!`,
+        `${target.name} shows Martyr, dies and gains an Honor token`,
       );
     }
   } else {

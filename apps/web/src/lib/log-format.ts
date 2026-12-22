@@ -35,18 +35,17 @@ export function isDawnRecapLog(entry: PublicLogEntry): boolean {
   if (isSystemNoiseLog(entry)) return false;
   const t = entry.text;
   if (
-    t.includes('was killed') ||
-    t.includes('killed themselves') ||
-    t.includes('(Judge) killed') ||
-    t.includes('revealed Mirror Monk!') ||
-    t.includes('revealed Martyr!') ||
+    isKillLog(entry) ||
     t.includes('revealed their House') ||
     t.includes('(Troublemaker) revealed') ||
+    t.includes("'s Troublemaker exposes ") ||
     t.includes('revealed Mastermind') ||
     t.startsWith('Honor tokens awarded to:') ||
     t.includes('stole an Honor token') ||
     t.includes('swapped') ||
-    t.includes('wins the round')
+    t.includes('wins the round') ||
+    t.includes('wins round ') ||
+    t.includes('ends in a tie')
   ) {
     return true;
   }
@@ -62,8 +61,11 @@ export function isKillLog(entry: PublicLogEntry): boolean {
     t.includes('was killed') ||
     t.includes('killed themselves') ||
     t.includes('(Judge) killed') ||
+    t.includes("'s Judge kills ") ||
     t.includes('revealed Mirror Monk!') ||
-    t.includes('revealed Martyr!')
+    t.includes("'s Mirror Monk turns ") ||
+    t.includes('revealed Martyr!') ||
+    t.includes('shows Martyr, dies')
   );
 }
 
@@ -72,19 +74,16 @@ export function isKillLog(entry: PublicLogEntry): boolean {
  */
 export function classifyLogTone(entry: PublicLogEntry): LogEventTone {
   const t = entry.text;
-  if (
-    t.includes('was killed') ||
-    t.includes('killed themselves') ||
-    t.includes('(Judge) killed') ||
-    t.includes('revealed Mirror Monk!') ||
-    t.includes('revealed Martyr!')
-  ) {
+  if (isKillLog(entry)) {
     return 'KILL';
   }
   if (
     t.startsWith('You drew a ') ||
     t.startsWith('Honor tokens awarded to:') ||
     t.includes('wins the round') ||
+    t.includes('wins round ') ||
+    t.includes('wins the game') ||
+    t.includes('win the game') ||
     t.includes('Wins!') ||
     entry.phase === 'SCORING'
   ) {

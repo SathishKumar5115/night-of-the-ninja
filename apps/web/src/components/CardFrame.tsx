@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import type { HouseCard, NinjaCard } from '@notn/shared';
@@ -30,69 +30,33 @@ const LONG_PRESS_MS = 500;
 const MOVE_CANCEL_PX = 8;
 const HOVER_ZOOM_DELAY_MS = 300;
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
- * Renders text inside a `.font-brush` heading while wrapping numeric digits
- * AND any supplied player names (`plainWords`) in crisp plain bold sans font so
- * Yuji Boku never turns "1" into "7" or "Bot 6" into "Aot 6".
+ * Renders title text in the single title font chosen by the player in Settings
+ * (Brush by default, or Classic / Plain).
  */
 export function BrushSafeText({
   text,
-  plainWords,
 }: {
   text: string;
   plainWords?: readonly string[];
 }) {
-  const uniqueNames = Array.from(
-    new Set(
-      (plainWords ?? [])
-        .map((w) => w.trim())
-        .filter((w) => w.length > 0),
-    ),
-  ).sort((a, b) => b.length - a.length);
-
-  const pattern =
-    uniqueNames.length > 0
-      ? new RegExp(`(${uniqueNames.map(escapeRegExp).join('|')}|[0-9]+)`, 'g')
-      : /([0-9]+)/g;
-
-  const plainSet = new Set(uniqueNames);
-  const parts = text.split(pattern);
-
-  return (
-    <>
-      {parts.map((part, idx) =>
-        part.length === 0 ? null : /^[0-9]+$/.test(part) || plainSet.has(part) ? (
-          <span
-            key={idx}
-            data-brush-plain="true"
-            className="font-sans font-extrabold"
-          >
-            {part}
-          </span>
-        ) : (
-          <Fragment key={idx}>{part}</Fragment>
-        ),
-      )}
-    </>
-  );
+  return <>{text}</>;
 }
 
 interface HoverZoomState {
   card: NinjaCard;
   anchorRect: DOMRect;
+  preferLeft?: boolean;
 }
 
 /**
  * 260px-wide floating desktop hover preview (appears after 300ms hover on >=1024px,
- * positioned beside/above the card without covering neighboring cards or buttons).
+ * positioned beside the card — and to the LEFT when hovered inside the right side panel —
+ * clamped inside the viewport so it never runs off screen or covers neighboring cards/buttons).
  */
 function DesktopCardHoverPreview({ zoom }: { zoom: HoverZoomState }) {
   if (typeof document === 'undefined') return null;
-  const { card, anchorRect } = zoom;
+  const { card, anchorRect, preferLeft } = zoom;
   const style = CATEGORY_STYLES[card.category];
   const artBase = getCardArtBase(card.kind);
   const previewW = 260;
@@ -101,23 +65,30 @@ function DesktopCardHoverPreview({ zoom }: { zoom: HoverZoomState }) {
   const vh = window.innerHeight;
   const margin = 12;
 
-  // Prefer positioning to the right of the card; if near right edge, place to the left;
-  // if in bottom hand tray, place clearly above the card so it never covers the hand or buttons.
-  let left = anchorRect.right + margin;
-  let top = anchorRect.top - 12;
+  let left: number;
+  let top: number;
 
-  const isInBottomTray = anchorRect.bottom > vh - 160;
-  if (isInBottomTray) {
+  const isInRightSidePanel = preferLeft || anchorRect.right > vw - 330;
+  const isInBottomTray = !isInRightSidePanel && anchorRect.bottom > vh - 160;
+
+  if (isInRightSidePanel) {
+    // Open to the left of the right side panel, lined up with the hovered card and clamped inside the window
+    const panelLeftEdge = Math.min(anchorRect.left, vw - 296);
+    left = Math.max(margin, panelLeftEdge - previewW - margin);
+    const centeredTop = anchorRect.top + anchorRect.height / 2 - previewEstH / 2;
+    top = Math.min(vh - previewEstH - margin, Math.max(margin, centeredTop));
+  } else if (isInBottomTray) {
     left = Math.min(
       vw - previewW - margin,
       Math.max(margin, anchorRect.left + anchorRect.width / 2 - previewW / 2),
     );
     top = Math.max(margin, anchorRect.top - previewEstH - margin);
   } else {
+    left = anchorRect.right + margin;
     if (left + previewW + margin > vw) {
       left = Math.max(margin, anchorRect.left - previewW - margin);
     }
-    top = Math.min(vh - previewEstH - margin, Math.max(margin, top));
+    top = Math.min(vh - previewEstH - margin, Math.max(margin, anchorRect.top - 12));
   }
 
   return createPortal(
@@ -149,7 +120,7 @@ function DesktopCardHoverPreview({ zoom }: { zoom: HoverZoomState }) {
             <CategoryIcon category={card.category} className="h-3.5 w-3.5 shrink-0" />
             <span>{style.label}</span>
             {card.initiative !== null && (
-              <span className="font-sans font-extrabold text-moon-cream">
+              <span className="font-brush font-extrabold text-moon-cream">
                 #{card.initiative}
               </span>
             )}
@@ -178,6 +149,8 @@ interface NinjaCardFrameProps {
   disabled?: boolean;
   /** Enable 300ms 260px floating hover preview on laptop (>=1024px) */
   enableHoverZoom?: boolean;
+  /** Force floating hover preview to open to the left of the right side panel */
+  hoverPreviewSide?: 'auto' | 'left';
   onClick?: () => void;
   onExplain?: (card: NinjaCard) => void;
   /** Desktop mouse hover / keyboard focus preview callbacks for prompt selection panels */
@@ -192,6 +165,7 @@ export function NinjaCardFrame({
   selected = false,
   disabled = false,
   enableHoverZoom = false,
+  hoverPreviewSide = 'auto',
   onClick,
   onExplain,
   onPreviewStart,
@@ -369,7 +343,11 @@ export function NinjaCardFrame({
                 hoverZoomTimerRef.current = window.setTimeout(() => {
                   const rect = cardElRef.current?.getBoundingClientRect();
                   if (rect && rect.width > 0) {
-                    setHoverZoom({ card, anchorRect: rect });
+                    setHoverZoom({
+                      card,
+                      anchorRect: rect,
+                      preferLeft: hoverPreviewSide === 'left',
+                    });
                   }
                 }, HOVER_ZOOM_DELAY_MS);
               }
@@ -396,7 +374,7 @@ export function NinjaCardFrame({
               <CategoryIcon category={card.category} className="h-3 w-3 shrink-0" />
               {showCategoryLabel && <span>{style.label}</span>}
               {card.initiative !== null && (
-                <span className="font-sans font-extrabold text-moon-cream">
+                <span className="font-brush font-extrabold text-moon-cream">
                   #{card.initiative}
                 </span>
               )}

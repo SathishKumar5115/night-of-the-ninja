@@ -100,7 +100,7 @@ export function IntelDrawer({
   roundNumber,
   players,
   knowledge,
-  shapeshifterActed,
+  shapeshifterActed: _shapeshifterActed,
   log,
   initialTab = 'events',
 }: IntelDrawerProps) {
@@ -118,11 +118,6 @@ export function IntelDrawer({
         <h3 className="text-xs font-bold uppercase tracking-wider text-gold-bright">
           Your Round Intel {roundNumber > 0 ? `(R${roundNumber})` : ''}
         </h3>
-        {shapeshifterActed && (
-          <span className="rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.62rem] font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
-            Shapeshifter acted!
-          </span>
-        )}
       </div>
 
       {knowledge.length === 0 ? (
@@ -256,12 +251,9 @@ export function IntelDrawer({
               if (y !== undefined) handleDragEnd(y);
             }}
             onClick={() => setExpanded((e) => !e)}
-            className="flex cursor-ns-resize flex-col items-center gap-1 pt-2.5 pb-1.5"
+            className="flex cursor-ns-resize flex-col items-center py-2.5"
           >
             <span className="h-1.5 w-12 rounded-full bg-night-rim/80" />
-            <span className="text-[0.58rem] font-semibold uppercase tracking-widest text-moon-dim">
-              {expanded ? 'Swipe down for half' : 'Drag up for full · down to close'}
-            </span>
           </div>
 
           {/* Tabs: Events & My intel + Close */}
@@ -329,7 +321,7 @@ export function IntelDrawer({
       >
         <div className="relative flex items-center justify-between border-b border-night-rim/50 px-4 py-3">
           <h2 className="font-brush text-base text-gold-bright">
-            Private Intel &amp; Event Log
+            Notes and log
           </h2>
           <button
             type="button"

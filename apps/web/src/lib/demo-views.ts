@@ -309,13 +309,17 @@ export function getDemoFixture(screen: string): DemoFixture | null {
         },
       };
 
-    case 'night-declare':
+    case 'night-declare': {
+      const decPlayers = makePlayers(7);
+      decPlayers[3]!.alive = false;
+      decPlayers[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
       return {
         playerId: 'p-1',
         view: {
           ...base,
           phase: 'NIGHT_TRICKSTER',
           nightStep: 'DECLARE',
+          players: decPlayers,
           self: {
             ...base.self!,
             hand: [
@@ -331,7 +335,7 @@ export function getDemoFixture(screen: string): DemoFixture | null {
               },
             ],
           },
-          submissionProgress: { submitted: 4, total: 7 },
+          submissionProgress: { submitted: 4, total: 6 },
           prompt: {
             kind: 'DECLARE_PHASE',
             canAct: true,
@@ -340,6 +344,7 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           },
         },
       };
+    }
 
     case 'phase-beat':
       return {
@@ -457,8 +462,11 @@ export function getDemoFixture(screen: string): DemoFixture | null {
     }
 
     case 'night-waiting': {
+      // Viewer is Kenji (p-1), watching Ren (p-3) resolve Shapeshifter on Sora (p-4) & Yuki (p-5).
+      // Aiko (p-2) has private Mystic intel (dashed Crane ring), Taro (p-6) has a publicly exposed House (solid Crane ring).
       const waitPlayers = makePlayers(7);
-      waitPlayers[1]!.playedCards = [DEMO_CARDS.shapeshifter!];
+      waitPlayers[2]!.playedCards = [DEMO_CARDS.shapeshifter!];
+      waitPlayers[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
       return {
         playerId: 'p-1',
         view: {
@@ -468,9 +476,9 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           players: waitPlayers,
           prompt: {
             kind: 'WAITING_FOR_ACTION',
-            actorId: 'p-2',
+            actorId: 'p-3',
             cardKind: 'SHAPESHIFTER',
-            targetIds: ['p-3', 'p-5'],
+            targetIds: ['p-4', 'p-5'],
           },
         },
       };
@@ -478,8 +486,9 @@ export function getDemoFixture(screen: string): DemoFixture | null {
 
     case 'night-waiting-11p': {
       const waitPlayers = makePlayers(11);
-      waitPlayers[1]!.playedCards = [DEMO_CARDS.shapeshifter!];
+      waitPlayers[2]!.playedCards = [DEMO_CARDS.shapeshifter!];
       waitPlayers[4]!.alive = false;
+      waitPlayers[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
       return {
         playerId: 'p-1',
         view: {
@@ -489,9 +498,9 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           players: waitPlayers,
           prompt: {
             kind: 'WAITING_FOR_ACTION',
-            actorId: 'p-2',
+            actorId: 'p-3',
             cardKind: 'SHAPESHIFTER',
-            targetIds: ['p-3', 'p-6'],
+            targetIds: ['p-4', 'p-6'],
           },
         },
       };
