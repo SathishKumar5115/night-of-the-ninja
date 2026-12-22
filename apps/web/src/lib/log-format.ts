@@ -11,6 +11,61 @@ export interface ToastNotice {
 export type LogEventTone = 'KILL' | 'HONOR' | 'PRIVATE' | 'NEUTRAL';
 
 /**
+ * Returns true for routine system phase transitions / empty-phase announcements
+ * that are hidden by default in Recent Events and the Full Log (toggleable via "Show all").
+ */
+export function isSystemNoiseLog(entry: PublicLogEntry): boolean {
+  if (entry.isPrivate) return false;
+  const t = entry.text;
+  if (/^No .+? cards were revealed\.$/.test(t)) return true;
+  if (/^.+? Phase begins\.$/.test(t)) return true;
+  if (/^Round \d+ begins\. House cards dealt\.$/.test(t)) return true;
+  if (t.startsWith('Ninja Draft (Pick ')) return true;
+  if (t.startsWith('Cards passed left. Ninja Draft')) return true;
+  if (t.startsWith('Ninja Draft complete')) return true;
+  return false;
+}
+
+/**
+ * Returns true if an entry belongs in the Dawn "Last Night" recap card:
+ * kills, saves/reactions, honor gained, revealed Houses, and the viewer's private intel.
+ */
+export function isDawnRecapLog(entry: PublicLogEntry): boolean {
+  if (entry.isPrivate) return true;
+  if (isSystemNoiseLog(entry)) return false;
+  const t = entry.text;
+  if (
+    t.includes('was killed') ||
+    t.includes('(Judge) killed') ||
+    t.includes('revealed Mirror Monk!') ||
+    t.includes('revealed Martyr!') ||
+    t.includes('revealed their House') ||
+    t.includes('(Troublemaker) revealed') ||
+    t.includes('revealed Mastermind') ||
+    t.startsWith('Honor tokens awarded to:') ||
+    t.includes('stole an Honor token') ||
+    t.includes('swapped') ||
+    t.includes('wins the round')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true for kill / reflection / martyr log entries that trigger a brief kill moment card.
+ */
+export function isKillLog(entry: PublicLogEntry): boolean {
+  const t = entry.text;
+  return (
+    t.includes('was killed') ||
+    t.includes('(Judge) killed') ||
+    t.includes('revealed Mirror Monk!') ||
+    t.includes('revealed Martyr!')
+  );
+}
+
+/**
  * Classifies a log entry's tone for the 3px left accent edge on desktop side panel.
  */
 export function classifyLogTone(entry: PublicLogEntry): LogEventTone {

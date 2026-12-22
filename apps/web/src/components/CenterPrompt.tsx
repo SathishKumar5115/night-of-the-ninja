@@ -2,22 +2,36 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { motion } from 'motion/react';
 import type {
   GameAction,
+  HouseCard,
   NinjaCard,
+  NinjaCardKind,
   PlayerGameView,
+  PlayerKnowledgeEntry,
   PublicPlayerView,
 } from '@notn/shared';
 import {
   CATEGORY_STYLES,
+  formatCardLabel,
   formatHouse,
+  formatHouseWords,
+  getCardArtBase,
+  getCardGuide,
   houseBadgeClass,
   phaseTitle,
   phaseToCategory,
+  shortPhaseTitle,
 } from '../lib/theme.js';
 import { soundManager } from '../lib/audio.js';
-import { formatCompactLog } from '../lib/log-format.js';
+import { classifyLogTone, formatCompactLog } from '../lib/log-format.js';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
-import { HouseCardFrame, NinjaCardFrame } from './CardFrame.js';
+import { BrushSafeText, HouseCardFrame, NinjaCardFrame } from './CardFrame.js';
 import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
+
+export interface KillMomentNotice {
+  id: string;
+  text: string;
+  cardKind?: NinjaCardKind;
+}
 
 interface CenterPromptProps {
   view: PlayerGameView;
@@ -30,6 +44,10 @@ interface CenterPromptProps {
   showNightRecap?: boolean;
   nightRecapEvents?: PlayerGameView['log'];
   onDismissNightRecap?: () => void;
+  activePeekResult?: PlayerKnowledgeEntry | null;
+  onDismissPeekResult?: () => void;
+  activeKillMoment?: KillMomentNotice | null;
+  onDismissKillMoment?: () => void;
   onToggleTarget: (targetId: string) => void;
   onAction: (action: GameAction) => boolean | void;
   onExplainCard: (card: NinjaCard) => void;
@@ -55,30 +73,35 @@ function YourTurnPill({ label = 'Your Turn' }: { label?: string }) {
 }
 
 /**
- * Measures its own available box on phones and computes the exact 5:7 card width
- * so every offered card fits side-by-side without horizontal swipe or vertical scroll.
+ * Measures its own available W x H on EVERY screen size and computes the optimal 5:7 card width
+ * and arrangement (1-row OR 2+1 for 3 cards) so offered cards use maximum space with ZERO scrolling.
  */
-function PhoneFitCardStage({
+function SmartCardStage({
   cardCount,
   gapPx = 8,
+  allowTwoPlusOne = false,
   extraHeightReservePx = 0,
+  minCardWidthPx = 76,
   maxCardWidthPx,
   testId,
   children,
 }: {
   cardCount: number;
   gapPx?: number;
+  allowTwoPlusOne?: boolean;
   extraHeightReservePx?: number;
+  minCardWidthPx?: number;
   maxCardWidthPx?: number;
   testId?: string;
-  children: (cardWidthPx: number) => ReactNode;
+  children: (layout: { cardWidthPx: number; useTwoPlusOne: boolean }) => ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 320, h: 240 };
+    const isDesktop = window.innerWidth >= 1024;
     return {
-      w: Math.max(240, window.innerWidth - 36),
-      h: Math.max(150, window.innerHeight - 310),
+      w: isDesktop ? Math.min(480, window.innerWidth - 520) : Math.max(240, window.innerWidth - 36),
+      h: Math.max(150, window.innerHeight - 300),
     };
   });
 
@@ -102,30 +125,46 @@ function PhoneFitCardStage({
   const n = Math.max(1, cardCount);
   const availW = Math.max(180, box.w - 4);
   const availH = Math.max(100, box.h - 10 - extraHeightReservePx);
-  const byWidth = Math.floor((availW - gapPx * (n - 1)) / n);
-  const byHeight = Math.floor((availH * 5) / 7);
-  const cap = maxCardWidthPx ?? (n === 1 ? 220 : n === 2 ? 175 : 140);
-  const cardWidthPx = Math.max(72, Math.min(byWidth, byHeight, cap));
+
+  // 1-row candidate
+  const oneRowW = Math.floor(
+    Math.min((availW - gapPx * (n - 1)) / n, (availH * 5) / 7),
+  );
+
+  // Optional 2 + 1 candidate for 3 cards (gives ~170px cards on tall phones!)
+  let useTwoPlusOne = false;
+  let chosenW = oneRowW;
+  if (allowTwoPlusOne && n === 3) {
+    const twoPlusOneW = Math.floor(
+      Math.min((availW - gapPx) / 2, ((availH - gapPx) / 2) * (5 / 7)),
+    );
+    if (twoPlusOneW > oneRowW + 8) {
+      useTwoPlusOne = true;
+      chosenW = twoPlusOneW;
+    }
+  }
+
+  const cap = maxCardWidthPx ?? (n === 1 ? 260 : n === 2 ? 210 : 195);
+  const clampedW = Math.max(
+    Math.min(minCardWidthPx, Math.floor((availH * 5) / 7)),
+    Math.min(chosenW, cap),
+  );
 
   return (
     <div
       ref={containerRef}
       data-testid={testId}
+      data-layout-mode={useTwoPlusOne ? '2+1' : 'row'}
       className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden"
     >
-      <div
-        className="flex flex-nowrap items-center justify-center"
-        style={{ gap: `${gapPx}px` }}
-      >
-        {children(cardWidthPx)}
-      </div>
+      {children({ cardWidthPx: Math.max(72, clampedW), useTwoPlusOne })}
     </div>
   );
 }
 
 /**
- * Single line-wrapped rules panel shown directly beneath offered cards whenever
- * the player hovers/focuses or selects a card (first tap selects; second tap or button confirms).
+ * Fixed-height reserved rules panel beneath offered cards.
+ * Never changes height when hovering/selecting a card, so cards NEVER jump or get covered.
  * Includes a 44×44px clear ("X") button whenever a card is actively selected.
  */
 function SelectedCardInfo({
@@ -145,7 +184,7 @@ function SelectedCardInfo({
         data-testid="selected-card-info"
         data-has-selection="false"
         data-preview-card=""
-        className="relative mx-auto w-full shrink-0 rounded-lg border border-night-rim/45 bg-night-deep/65 px-2.5 py-2 text-center text-[0.7rem] leading-snug text-moon-muted"
+        className="relative mx-auto flex h-[64px] w-full shrink-0 items-center justify-center rounded-lg border border-night-rim/45 bg-night-deep/65 px-3 text-center text-[0.72rem] leading-snug text-moon-muted lg:h-[56px]"
       >
         {emptyHint}
       </div>
@@ -157,24 +196,24 @@ function SelectedCardInfo({
       data-testid="selected-card-info"
       data-has-selection={hasSelection ? 'true' : 'false'}
       data-preview-card={card.kind}
-      className={`paper-sheet relative mx-auto flex w-full shrink-0 items-center justify-between gap-1 rounded-lg border bg-night-deep/85 pl-2.5 pr-1 py-1.5 text-left ${
+      className={`paper-sheet relative mx-auto flex h-[64px] w-full shrink-0 items-center justify-between gap-1 overflow-hidden rounded-lg border bg-night-deep/88 pl-2.5 pr-1 text-left lg:h-[56px] ${
         hasSelection ? 'border-gold-seal/75' : 'border-night-rim/65'
       }`}
     >
       <div className="min-w-0 flex-1 py-0.5 pr-1">
-        <div className="flex flex-wrap items-center gap-1.5 text-[0.72rem] font-bold text-gold-bright">
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.72rem] font-bold leading-tight text-gold-bright">
           <CategoryIcon category={card.category} className="h-3.5 w-3.5 shrink-0" />
           <span>{card.name}</span>
           {card.initiative !== null && (
-            <span className="font-mono text-[0.66rem] text-moon-cream">
+            <span className="font-sans text-[0.66rem] text-moon-cream">
               #{card.initiative}
             </span>
           )}
-          <span className="text-[0.62rem] font-semibold uppercase tracking-wide text-moon-dim">
+          <span className="text-[0.6rem] font-semibold uppercase tracking-wide text-moon-dim">
             · {style.label}
           </span>
         </div>
-        <p className="mt-0.5 text-[0.7rem] leading-snug text-moon-cream">
+        <p className="mt-0.5 line-clamp-2 text-[0.7rem] leading-snug text-moon-cream">
           {card.description}
         </p>
       </div>
@@ -196,7 +235,46 @@ function SelectedCardInfo({
 }
 
 /**
- * Compact 4-column target grid (36px chips) inside the prompt so all 11 seats fit in 3 rows on phones.
+ * Compact card context banner shown at the top of target-picking prompts
+ * so players always see what card they are choosing a target for.
+ */
+function PlayedCardContextStrip({ cardKind }: { cardKind: NinjaCardKind }) {
+  const guide = getCardGuide(cardKind);
+  const style = CATEGORY_STYLES[guide.category];
+  const artBase = getCardArtBase(cardKind);
+
+  return (
+    <div
+      data-testid="target-card-context"
+      className="mx-auto flex w-full max-w-md shrink-0 items-center gap-2 rounded-xl border border-night-rim/55 bg-night-deep/70 px-2.5 py-1.5 text-left"
+    >
+      <div
+        className={`relative h-10 w-7 shrink-0 overflow-hidden rounded border ${style.border}`}
+      >
+        <img
+          src={`${artBase}-320.webp`}
+          alt=""
+          className="h-full w-full scale-[1.15] origin-top-left object-cover object-top"
+        />
+      </div>
+      <div className="min-w-0 flex-1 leading-tight">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-gold-bright">
+          <CategoryIcon category={guide.category} className="h-3 w-3 shrink-0" />
+          <span>{guide.name}</span>
+        </div>
+        <p className="mt-0.5 text-[0.68rem] leading-snug text-moon-cream">
+          {guide.summary}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact target grid for phones and tablets (< 1024px):
+ * - 3 columns below 420px, 4 columns at 420px+
+ * - At least 48px tall chips, full-width >=13px bold name (never truncated for <=14 chars)
+ * - Self-target shown as "You" with a warning highlight (never "Healer*")
  */
 function CompactTargetGrid({
   players,
@@ -204,6 +282,7 @@ function CompactTargetGrid({
   selectedIds,
   selfId,
   showTokenCount = false,
+  isLethal = false,
   onSelectTarget,
 }: {
   players: PublicPlayerView[];
@@ -211,6 +290,7 @@ function CompactTargetGrid({
   selectedIds: readonly string[];
   selfId: string | null;
   showTokenCount?: boolean;
+  isLethal?: boolean;
   onSelectTarget: (targetId: string) => void;
 }) {
   const validSet = new Set(validTargetIds);
@@ -220,51 +300,103 @@ function CompactTargetGrid({
   return (
     <div
       data-testid="focus-target-grid"
-      className="grid w-full grid-cols-4 gap-1.5"
+      className="grid w-full grid-cols-3 gap-1.5 min-[420px]:grid-cols-4"
     >
       {orderedValid.map((p) => {
         const isSel = selectedSet.has(p.id);
         const isSelf = p.id === selfId;
+        const displayName = isSelf ? 'You' : p.name;
         return (
           <button
             key={p.id}
             type="button"
             data-testid={`target-chip-${p.seat}`}
             data-selected={isSel ? 'true' : 'false'}
+            data-self-target={isSelf ? 'true' : 'false'}
             onClick={() => onSelectTarget(p.id)}
-            className={`flex h-[36px] min-w-0 items-center gap-1 rounded-lg border px-1.5 text-left transition ${
+            className={`flex min-h-[48px] min-w-0 flex-col justify-between rounded-xl border px-2 py-1.5 text-left transition ${
               isSel
                 ? 'border-gold-bright bg-night-mist/95 text-moon-cream ring-2 ring-gold-seal'
-                : 'border-night-rim/60 bg-night-slate/90 text-moon-cream hover:border-gold-seal/70'
+                : isSelf
+                  ? 'border-amber-400/85 bg-seal-crimson/25 text-amber-100 hover:border-amber-300'
+                  : 'border-night-rim/65 bg-night-slate/90 text-moon-cream hover:border-gold-seal/70'
             }`}
           >
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                !p.alive
-                  ? 'bg-seal-crimson'
-                  : p.connected
-                    ? 'bg-emerald-400'
-                    : 'bg-moon-dim/55'
-              }`}
-            />
-            <div className="min-w-0 flex-1 leading-none">
-              <div className="truncate text-[0.68rem] font-bold">
-                {p.name}
-                {isSelf ? '*' : ''}
+            <div
+              data-testid={`target-chip-name-${p.seat}`}
+              className="w-full break-words text-[13px] font-bold leading-[1.12]"
+            >
+              {displayName}
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
+              <div className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    !p.alive
+                      ? 'bg-seal-crimson'
+                      : p.connected
+                        ? 'bg-emerald-400'
+                        : 'bg-moon-dim/55'
+                  }`}
+                />
+                <span className="font-mono text-moon-dim">#{p.seat + 1}</span>
               </div>
-              <div className="mt-0.5 flex items-center gap-1 font-mono text-[0.55rem] text-moon-dim">
-                <span>#{p.seat + 1}</span>
-                {showTokenCount && (
-                  <span className="text-gold-bright">{p.tokenCount}t</span>
-                )}
-              </div>
+              {isSelf && (
+                <span className="rounded bg-amber-500/30 px-1 py-px text-[9px] font-extrabold uppercase text-amber-200">
+                  {isLethal ? 'Self!' : 'Self'}
+                </span>
+              )}
+              {showTokenCount && !isSelf && (
+                <span className="font-bold text-gold-bright">{p.tokenCount}t</span>
+              )}
             </div>
           </button>
         );
       })}
     </div>
   );
+}
+
+function getTargetActionMeta(
+  cardKind: NinjaCardKind,
+  targetName: string | null,
+): { label: string; buttonClass: string } {
+  if (!targetName) {
+    return {
+      label: 'Select a Player',
+      buttonClass: 'btn-tab min-h-[44px] px-5 py-2 text-sm opacity-75',
+    };
+  }
+  switch (cardKind) {
+    case 'BLIND_ASSASSIN':
+    case 'JUDGE':
+      return {
+        label: `Kill ${targetName}`,
+        buttonClass: 'btn-seal-crimson min-h-[44px] px-6 py-2 text-sm',
+      };
+    case 'SPY':
+    case 'TROUBLEMAKER':
+      return {
+        label: `Look at ${targetName}'s House`,
+        buttonClass: 'btn-seal min-h-[44px] px-5 py-2 text-sm',
+      };
+    case 'MYSTIC':
+      return {
+        label: `Inspect ${targetName}`,
+        buttonClass: 'btn-seal min-h-[44px] px-5 py-2 text-sm',
+      };
+    case 'SHINOBI':
+      return {
+        label: `Scout ${targetName}'s House`,
+        buttonClass: 'btn-seal min-h-[44px] px-5 py-2 text-sm',
+      };
+    default:
+      return {
+        label: `Confirm ${targetName}`,
+        buttonClass: 'btn-seal min-h-[44px] px-5 py-2 text-sm',
+      };
+  }
 }
 
 export function CenterPrompt({
@@ -278,44 +410,56 @@ export function CenterPrompt({
   showNightRecap = false,
   nightRecapEvents = [],
   onDismissNightRecap,
+  activePeekResult = null,
+  onDismissPeekResult,
+  activeKillMoment = null,
+  onDismissKillMoment,
   onToggleTarget,
   onAction,
   onExplainCard,
   onReturnHome,
 }: CenterPromptProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
-  const isShortViewport = useMediaQuery('(max-height: 819px)');
-  const desktopCardSize = isShortViewport ? 'md' : 'md';
+  const isLaptopPlus = useMediaQuery('(min-width: 1024px)');
   const [houseCovered, setHouseCovered] = useState(false);
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [selectedDraftCardId, setSelectedDraftCardId] = useState<string | null>(null);
   const [selectedDeclareCardId, setSelectedDeclareCardId] = useState<string | null>(null);
   const [selectedReactCardId, setSelectedReactCardId] = useState<string | null>(null);
-  const [selectedSingleTargetId, setSelectedSingleTargetId] = useState<string | null>(null);
-  const [smTargetId, setSmTargetId] = useState<string | null>(null);
   const [smMyIdx, setSmMyIdx] = useState(0);
   const [smTheirIdx, setSmTheirIdx] = useState(0);
-  const [thiefTargetId, setThiefTargetId] = useState<string | null>(null);
   const [thiefTokenIdx, setThiefTokenIdx] = useState(0);
   const [gdSelectedCardId, setGdSelectedCardId] = useState<string | null>(null);
   const [submittedStepId, setSubmittedStepId] = useState<string | null>(null);
   const submittedStepIdRef = useRef<string | null>(null);
 
+  const prompt = view.prompt;
+  const self = view.self;
+  const stepId = view.stepId;
+
+  // Reset per-step selections cleanly; pre-select when exactly 1 playable card exists in DECLARE_PHASE
   useEffect(() => {
     setHoveredCardId(null);
     setSelectedDraftCardId(null);
-    setSelectedDeclareCardId(null);
     setSelectedReactCardId(null);
-    setSelectedSingleTargetId(null);
-    setSmTargetId(null);
     setSmMyIdx(0);
     setSmTheirIdx(0);
-    setThiefTargetId(null);
     setThiefTokenIdx(0);
     setGdSelectedCardId(null);
     submittedStepIdRef.current = null;
     setSubmittedStepId(null);
-  }, [view.stepId]);
+
+    if (
+      prompt?.kind === 'DECLARE_PHASE' &&
+      prompt.canAct &&
+      !prompt.alreadyDeclared &&
+      prompt.matchingCardIds.length === 1
+    ) {
+      setSelectedDeclareCardId(prompt.matchingCardIds[0]!);
+    } else {
+      setSelectedDeclareCardId(null);
+    }
+  }, [view.stepId, prompt?.kind]);
 
   // If the server rejected a non-stale action and cleared actionPending, unlock local guard too
   useEffect(() => {
@@ -325,9 +469,6 @@ export function CenterPrompt({
     }
   }, [actionPending]);
 
-  const prompt = view.prompt;
-  const self = view.self;
-  const stepId = view.stepId;
   const isLocked = !connected || actionPending || submittedStepId === stepId;
   const activeCat = phaseToCategory(view.phase);
 
@@ -347,13 +488,262 @@ export function CenterPrompt({
     if (sfx) soundManager.play(sfx);
   };
 
+  const renderPeekResultCard = (peek: PlayerKnowledgeEntry) => {
+    let title = 'Private Intel';
+    let line = '';
+    let houseCard: HouseCard | null = null;
+    let extraNinjaCard: NinjaCard | null = null;
+    let secondHouse: { name: string; card: HouseCard } | null = null;
+    let firstLabel = '';
+
+    if (peek.kind === 'SPY_PEEK') {
+      title = 'Spy Result';
+      houseCard = peek.houseCard;
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel} is ${formatHouseWords(peek.houseCard)}.`;
+    } else if (peek.kind === 'MYSTIC_PEEK') {
+      title = 'Mystic Result';
+      houseCard = peek.houseCard;
+      extraNinjaCard = peek.ninjaCard;
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel} is ${formatHouseWords(peek.houseCard)}${
+        peek.ninjaCard ? ` and holds ${formatCardLabel(peek.ninjaCard)}` : ''
+      }.`;
+    } else if (peek.kind === 'SPIRIT_MERCHANT_HOUSE') {
+      title = 'Spirit Merchant';
+      houseCard = peek.houseCard;
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel} is ${formatHouseWords(peek.houseCard)}.`;
+    } else if (peek.kind === 'SPIRIT_MERCHANT_TOKEN') {
+      title = 'Spirit Merchant';
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel}'s token #${peek.tokenIndex + 1} is worth ${peek.tokenValue} Honor.`;
+    } else if (peek.kind === 'TROUBLEMAKER_PEEK') {
+      title = 'Troublemaker';
+      houseCard = peek.houseCard;
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel} is ${formatHouseWords(peek.houseCard)}${
+        peek.revealed ? ' (exposed publicly)' : ' (kept hidden)'
+      }.`;
+    } else if (peek.kind === 'SHINOBI_PEEK') {
+      title = 'Shinobi Scout';
+      houseCard = peek.houseCard;
+      firstLabel = nameOf(view.players, peek.targetId);
+      line = `${firstLabel} is ${formatHouseWords(peek.houseCard)}.`;
+    } else if (peek.kind === 'SHAPESHIFTER_RESULT') {
+      title = 'Shapeshifter';
+      houseCard = peek.houseA;
+      firstLabel = nameOf(view.players, peek.targetAId);
+      const secondName = nameOf(view.players, peek.targetBId);
+      secondHouse = { name: secondName, card: peek.houseB };
+      line = `${firstLabel} (${formatHouse(peek.houseA)}) & ${secondName} (${formatHouse(peek.houseB)}) — ${
+        peek.swapped ? 'swapped!' : 'kept as-is.'
+      }`;
+    } else if (peek.kind === 'GRAVE_DIGGER_PICK') {
+      title = 'Grave Digger';
+      extraNinjaCard = peek.pickedCard;
+      line = `Recovered ${formatCardLabel(peek.pickedCard)} (${
+        peek.playedImmediately ? 'played immediately' : 'added to hand'
+      }).`;
+    }
+
+    const cardCount = (houseCard ? 1 : 0) + (extraNinjaCard ? 1 : 0) + (secondHouse ? 1 : 0);
+
+    // On laptop (>= 1024px) a single-card peek uses a spacious side-by-side card + text layout
+    // so the revealed House / Ninja card displays large (~195-215px wide) even on 720px-tall screens!
+    if (cardCount === 1) {
+      return (
+        <div
+          data-testid="peek-result-card"
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 overflow-hidden rounded-2xl border-2 border-gold-seal/80 shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md ${
+            isLaptopPlus
+              ? 'flex-row items-center gap-5 p-4 text-left'
+              : 'flex-col gap-2 p-3 text-center'
+          }`}
+        >
+          {!isLaptopPlus && (
+            <div className="relative shrink-0">
+              <span className="inline-flex items-center gap-1 rounded-full border border-gold-seal/70 bg-gold-seal/20 px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-gold-bright">
+                Private Result
+              </span>
+              <h2 className="font-brush mt-0.5 text-xl text-moon-cream">
+                <BrushSafeText text={title} />
+              </h2>
+            </div>
+          )}
+
+          <div
+            className={`relative flex min-h-0 flex-col items-center justify-center ${
+              isLaptopPlus ? 'h-full w-[46%] flex-none' : 'w-full flex-1'
+            }`}
+          >
+            <SmartCardStage
+              cardCount={1}
+              maxCardWidthPx={215}
+              minCardWidthPx={140}
+            >
+              {({ cardWidthPx }) => (
+                <div className="flex items-center justify-center">
+                  {houseCard && (
+                    <HouseCardFrame card={houseCard} customWidthPx={cardWidthPx} />
+                  )}
+                  {extraNinjaCard && (
+                    <NinjaCardFrame
+                      card={extraNinjaCard}
+                      customWidthPx={cardWidthPx}
+                      onExplain={onExplainCard}
+                    />
+                  )}
+                </div>
+              )}
+            </SmartCardStage>
+          </div>
+
+          <div
+            className={`relative flex flex-col ${
+              isLaptopPlus ? 'flex-1 items-start gap-3' : 'shrink-0 items-center gap-2'
+            }`}
+          >
+            {isLaptopPlus && (
+              <div>
+                <span className="inline-flex items-center gap-1 rounded-full border border-gold-seal/70 bg-gold-seal/20 px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-gold-bright">
+                  Private Result
+                </span>
+                <h2 className="font-brush mt-1 text-2xl text-moon-cream">
+                  <BrushSafeText text={title} />
+                </h2>
+              </div>
+            )}
+
+            <p className="w-full rounded-lg border border-gold-seal/45 bg-night-deep/75 px-3 py-2 text-sm font-semibold text-moon-cream">
+              {line}
+            </p>
+
+            <button
+              type="button"
+              data-testid="dismiss-peek-btn"
+              onClick={onDismissPeekResult}
+              className="btn-seal min-h-[44px] px-7 py-2 text-sm"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        data-testid="peek-result-card"
+        className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/80 p-3 text-center shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md"
+      >
+        <div className="relative shrink-0">
+          <span className="inline-flex items-center gap-1 rounded-full border border-gold-seal/70 bg-gold-seal/20 px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-gold-bright">
+            Private Result
+          </span>
+          <h2 className="font-brush mt-0.5 text-xl text-moon-cream">
+            <BrushSafeText text={title} />
+          </h2>
+        </div>
+
+        {cardCount > 0 ? (
+          <SmartCardStage
+            cardCount={cardCount}
+            gapPx={12}
+            maxCardWidthPx={160}
+            minCardWidthPx={105}
+          >
+            {({ cardWidthPx }) => (
+              <div className="flex items-center justify-center gap-3">
+                {houseCard && (
+                  <div className="flex flex-col items-center gap-1">
+                    {secondHouse && (
+                      <span className="text-xs font-bold text-moon-cream">
+                        {firstLabel}
+                      </span>
+                    )}
+                    <HouseCardFrame card={houseCard} customWidthPx={cardWidthPx} />
+                  </div>
+                )}
+                {secondHouse && (
+                  <div className="flex flex-col items-center gap-1">
+                    <span className="text-xs font-bold text-moon-cream">
+                      {secondHouse.name}
+                    </span>
+                    <HouseCardFrame card={secondHouse.card} customWidthPx={cardWidthPx} />
+                  </div>
+                )}
+                {extraNinjaCard && (
+                  <NinjaCardFrame
+                    card={extraNinjaCard}
+                    customWidthPx={cardWidthPx}
+                    onExplain={onExplainCard}
+                  />
+                )}
+              </div>
+            )}
+          </SmartCardStage>
+        ) : (
+          <div className="relative flex flex-1 items-center justify-center">
+            <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-gold-seal bg-gold-seal/15">
+              <ShurikenTokenIcon className="h-10 w-10" />
+            </div>
+          </div>
+        )}
+
+        <p className="relative shrink-0 rounded-lg border border-gold-seal/45 bg-night-deep/75 px-3 py-2 text-sm font-semibold text-moon-cream">
+          {line}
+        </p>
+
+        <div className="relative flex shrink-0 justify-center pt-0.5">
+          <button
+            type="button"
+            data-testid="dismiss-peek-btn"
+            onClick={onDismissPeekResult}
+            className="btn-seal min-h-[44px] px-7 py-2 text-sm"
+          >
+            Got it
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderKillMomentCard = (kill: KillMomentNotice) => (
+    <button
+      type="button"
+      data-testid="kill-moment-card"
+      onClick={onDismissKillMoment}
+      className="paper-panel paper-deckled flex w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border-2 border-seal-crimson bg-night-indigo/95 p-4 text-center shadow-[0_0_36px_rgba(158,56,66,0.5)] backdrop-blur-md"
+    >
+      <span className="rounded-full border border-seal-crimson/80 bg-seal-crimson/30 px-3 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-rose-100">
+        Elimination
+      </span>
+      <h2 className="font-brush text-xl text-moon-cream">
+        <BrushSafeText text={kill.text} />
+      </h2>
+      <span className="text-[0.65rem] text-moon-dim">Tap to dismiss</span>
+    </button>
+  );
+
   const renderContent = () => {
+    // ONUW-style Peek Result card (shown right after your peek resolves, until "Got it" or next turn)
+    if (activePeekResult && !isMyTurn && view.phase !== 'GAME_OVER') {
+      return renderPeekResultCard(activePeekResult);
+    }
+
+    // Brief crimson Kill Moment card (2 seconds or tap to close, never blocks a turn)
+    if (activeKillMoment && !isMyTurn && view.phase !== 'GAME_OVER') {
+      return renderKillMomentCard(activeKillMoment);
+    }
+
     // GAME OVER STANDINGS
     if (view.phase === 'GAME_OVER') {
       const standings = view.finalStandings ?? [];
+      const visibleRows = isPhone ? standings.slice(0, 7) : standings;
       return (
-        <div className="paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3.5 backdrop-blur-md">
-          <div className="relative text-center">
+        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3 backdrop-blur-md md:h-auto md:p-3.5">
+          <div className="relative shrink-0 text-center">
             <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-gold-bright">
               <ShurikenTokenIcon className="h-4 w-4" />
               Match Complete
@@ -369,19 +759,19 @@ export function CenterPrompt({
             </p>
           </div>
 
-          <ol className="relative space-y-1.5">
-            {standings.map((row) => (
+          <ol className="relative flex min-h-0 flex-1 flex-col justify-center gap-1 overflow-hidden">
+            {visibleRows.map((row) => (
               <li
                 key={row.playerId}
-                className={`flex items-center justify-between rounded-xl border px-3 py-1.5 ${
+                className={`flex items-center justify-between rounded-xl border px-3 py-1 ${
                   row.place === 1
                     ? 'border-gold-seal/75 bg-night-mist/75'
                     : 'border-night-rim/45 bg-night-deep/55'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 items-center gap-2">
                   <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-black ${
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-black ${
                       row.place === 1
                         ? 'bg-gold-seal text-night-deep'
                         : 'bg-night-slate text-moon-cream'
@@ -389,28 +779,28 @@ export function CenterPrompt({
                   >
                     #{row.place}
                   </span>
-                  <div>
-                    <div className="text-sm font-bold text-moon-cream">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-moon-cream sm:text-sm">
                       {row.name}
-                    </div>
-                    <div className="text-[0.65rem] text-moon-dim">
-                      Tokens:{' '}
-                      {row.tokens.length > 0 ? row.tokens.join(', ') : 'None'}
                     </div>
                   </div>
                 </div>
-                <div className="inline-flex items-center gap-1 text-base font-black text-gold-bright">
-                  <ShurikenTokenIcon className="h-4 w-4" />
+                <div className="inline-flex shrink-0 items-center gap-1 text-sm font-black text-gold-bright">
+                  <ShurikenTokenIcon className="h-3.5 w-3.5" />
                   {row.score} pts
                 </div>
               </li>
             ))}
           </ol>
 
-          <div className="relative flex flex-wrap items-center justify-center gap-2 pt-1">
+          <div
+            data-testid="prompt-action-footer"
+            className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-2"
+          >
             {playerId !== null && view.hostId === playerId ? (
               <button
                 type="button"
+                data-testid="prompt-primary-btn"
                 disabled={isLocked}
                 onClick={() =>
                   dispatchAction(
@@ -418,19 +808,20 @@ export function CenterPrompt({
                     'card-deal',
                   )
                 }
-                className="btn-seal px-5 py-2 text-xs"
+                className="btn-seal min-h-[44px] px-5 py-2 text-xs"
               >
-                Play Again (Same Room)
+                Play Again
               </button>
             ) : (
               <span className="text-[0.72rem] text-moon-muted">
-                Waiting for host to start a rematch…
+                Waiting for host…
               </span>
             )}
             <button
               type="button"
+              data-testid={playerId === view.hostId ? 'return-home-btn' : 'prompt-primary-btn'}
               onClick={onReturnHome}
-              className="btn-tab px-4 py-2 text-xs"
+              className="btn-tab min-h-[44px] px-4 py-2 text-xs"
             >
               Back to Home
             </button>
@@ -439,15 +830,19 @@ export function CenterPrompt({
       );
     }
 
-    // HOUSE REVEAL & SCORING (with "Last night" recap card on every screen size)
+    // HOUSE REVEAL & SCORING (clean Dawn recap — ZERO noise, ZERO inner scrollbar!)
     if (view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING') {
       if (showNightRecap && nightRecapEvents.length > 0) {
+        const maxRecapItems = isPhone ? 6 : 8;
+        const shownEvents = nightRecapEvents.slice(0, maxRecapItems);
+        const hiddenCount = nightRecapEvents.length - shownEvents.length;
+
         return (
           <div
             data-testid="last-night-recap-card"
-            className="paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-4 text-left backdrop-blur-md"
+            className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3.5 text-left backdrop-blur-md md:h-auto"
           >
-            <div className="relative flex items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
+            <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
               <div>
                 <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
                   Round {view.roundNumber} · Dawn Recap
@@ -457,38 +852,53 @@ export function CenterPrompt({
                 </h2>
               </div>
               {secondsLeft !== null && (
-                <span className="text-[0.68rem] font-semibold text-moon-dim">
+                <span className="font-mono text-xs font-semibold text-moon-dim">
                   {secondsLeft}s
                 </span>
               )}
             </div>
 
-            <ol className="relative space-y-1.5 text-xs md:max-h-[145px] md:overflow-y-auto md:pr-1">
-              {nightRecapEvents.map((entry) => (
-                <li
-                  key={entry.id}
-                  className={`rounded-lg border px-2.5 py-1.5 leading-snug ${
-                    entry.isPrivate
-                      ? 'border-gold-seal/55 bg-night-slate/92 text-moon-cream'
-                      : 'border-night-rim/40 bg-night-deep/60 text-moon-muted'
-                  }`}
-                >
-                  {entry.isPrivate && (
-                    <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                      Private
-                    </span>
-                  )}
-                  <span>{formatCompactLog(entry)}</span>
+            <ol className="relative flex min-h-0 flex-1 flex-col justify-center gap-1.5 overflow-hidden text-xs">
+              {shownEvents.map((entry) => {
+                const tone = classifyLogTone(entry);
+                const toneClass =
+                  tone === 'KILL'
+                    ? 'border-l-[3px] border-l-seal-crimson border-seal-crimson/45 bg-seal-crimson/15 text-rose-100'
+                    : tone === 'HONOR'
+                      ? 'border-l-[3px] border-l-gold-seal border-gold-seal/45 bg-gold-seal/15 text-amber-100'
+                      : entry.isPrivate
+                        ? 'border-l-[3px] border-l-gold-bright border-gold-seal/55 bg-night-slate/92 text-moon-cream'
+                        : 'border-l-[3px] border-l-night-rim border-night-rim/40 bg-night-deep/60 text-moon-cream';
+                return (
+                  <li
+                    key={entry.id}
+                    className={`rounded-lg border px-2.5 py-1.5 leading-snug ${toneClass}`}
+                  >
+                    {entry.isPrivate && (
+                      <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                        Private
+                      </span>
+                    )}
+                    <span>{formatCompactLog(entry)}</span>
+                  </li>
+                );
+              })}
+              {hiddenCount > 0 && (
+                <li className="text-center text-[0.66rem] text-moon-dim">
+                  +{hiddenCount} more in Full Log
                 </li>
-              ))}
+              )}
             </ol>
 
-            <div className="relative flex items-center justify-center pt-1">
+            <div
+              data-testid="prompt-action-footer"
+              className="relative flex shrink-0 items-center justify-center border-t border-night-rim/35 pt-2"
+            >
               <button
                 type="button"
                 data-testid="dismiss-recap-btn"
                 onClick={onDismissNightRecap}
-                className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+                className="btn-seal min-h-[44px] px-7 py-2 text-sm"
               >
                 Got it
               </button>
@@ -503,8 +913,8 @@ export function CenterPrompt({
         : [];
 
       return (
-        <div className="paper-panel paper-deckled space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-4 text-center backdrop-blur-md">
-          <p className="relative inline-flex items-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
+        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-center gap-2.5 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3.5 text-center backdrop-blur-md md:h-auto">
+          <p className="relative inline-flex items-center justify-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
             <CategoryIcon category="REVEAL" className="h-3.5 w-3.5" />
             Round {view.roundNumber} ·{' '}
             {view.phase === 'HOUSE_REVEAL' ? 'Dawn House Reveal' : 'Honor Scoring'}
@@ -521,7 +931,7 @@ export function CenterPrompt({
               </h2>
 
               {summary.mastermindPlayerId && (
-                <p className="relative rounded-lg border border-gold-seal/60 bg-night-slate/85 px-2.5 py-1.5 text-xs font-semibold text-gold-bright">
+                <p className="relative rounded-lg border border-gold-seal/60 bg-night-slate/85 px-2.5 py-1 text-xs font-semibold text-gold-bright">
                   Mastermind triggered by{' '}
                   {nameOf(view.players, summary.mastermindPlayerId)}!
                 </p>
@@ -539,7 +949,7 @@ export function CenterPrompt({
                 ))}
               </div>
 
-              <div className="paper-sheet relative rounded-xl border border-night-rim/55 p-2.5 text-xs text-moon-cream">
+              <div className="paper-sheet relative rounded-xl border border-night-rim/55 p-2 text-xs text-moon-cream">
                 <span className="mr-1 inline-flex items-center gap-1 font-semibold text-gold-bright">
                   <ShurikenTokenIcon className="h-3.5 w-3.5" />
                   Honor Awarded:
@@ -574,117 +984,128 @@ export function CenterPrompt({
 
     if (!prompt) return null;
 
-    // HOUSE VIEW
+    // HOUSE VIEW — Large House card (>= 200px wide on laptop & tablet, 60% width on phones), side-by-side on wide laptops so a 200x280px card fits effortlessly even at 720px tall
     if (prompt.kind === 'HOUSE_VIEW') {
+      const phoneHouseTarget =
+        typeof window !== 'undefined' ? Math.round(window.innerWidth * 0.62) : 220;
+      const sideBySide = isLaptopPlus && Boolean(self);
+
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border p-2.5 text-center backdrop-blur-md md:h-auto md:p-3 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 overflow-hidden rounded-2xl border backdrop-blur-md ${turnFrameClass} ${
+            sideBySide
+              ? 'flex-row items-center gap-5 p-4 text-left'
+              : 'flex-col gap-2 p-2.5 text-center md:p-3'
+          }`}
         >
-          <div className="relative shrink-0">
-            {isMyTurn && <YourTurnPill label="Inspect & Confirm" />}
-            {!isPhone && (
-              <p className="text-[0.68rem] font-bold uppercase tracking-widest text-gold-bright">
-                Round {view.roundNumber} · Secret Allegiance
-              </p>
-            )}
-            <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
-              Inspect Your House Card
-            </h2>
-          </div>
+          {!sideBySide && (
+            <div className="relative shrink-0">
+              {isMyTurn && <YourTurnPill label="Inspect & Confirm" />}
+              <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
+                Inspect Your House Card
+              </h2>
+            </div>
+          )}
 
-          {isPhone ? (
-            self ? (
-              <PhoneFitCardStage cardCount={1} maxCardWidthPx={230}>
-                {(cardW) => (
+          {self ? (
+            <div
+              className={`relative flex min-h-0 flex-col items-center justify-center ${
+                sideBySide ? 'h-full w-[46%] flex-none' : 'w-full flex-1'
+              }`}
+            >
+              <SmartCardStage
+                cardCount={1}
+                minCardWidthPx={isPhone ? 150 : 195}
+                maxCardWidthPx={isPhone ? phoneHouseTarget : 230}
+              >
+                {({ cardWidthPx }) => (
                   <HouseCardFrame
                     card={self.seenHouseCard}
                     covered={houseCovered}
                     coveredLabel="Tap to reveal"
-                    customWidthPx={cardW}
+                    customWidthPx={cardWidthPx}
                     onClick={() => {
                       soundManager.play('house-flip');
                       setHouseCovered((c) => !c);
                     }}
                   />
                 )}
-              </PhoneFitCardStage>
-            ) : (
-              <div className="relative flex flex-1 items-center justify-center">
-                <p className="text-xs text-moon-muted">
-                  Spectating · Players are viewing their secret House cards.
-                </p>
-              </div>
-            )
+              </SmartCardStage>
+            </div>
           ) : (
-            <div className="relative my-2 flex min-h-0 flex-1 flex-col items-center justify-center gap-2 md:overflow-y-auto">
-              {self ? (
-                <HouseCardFrame
-                  card={self.seenHouseCard}
-                  covered={houseCovered}
-                  coveredLabel="Tap to reveal"
-                  size={isShortViewport ? 'sm' : 'md'}
-                  onClick={() => {
-                    soundManager.play('house-flip');
-                    setHouseCovered((c) => !c);
-                  }}
-                />
-              ) : (
-                <p className="text-xs text-moon-muted">
-                  Spectating · Players are viewing their secret House cards.
-                </p>
-              )}
-
-              {view.submissionProgress?.waitingOnPlayerIds &&
-                view.submissionProgress.waitingOnPlayerIds.length > 0 && (
-                  <p
-                    data-testid="waiting-on-names"
-                    className="rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.66rem] text-moon-muted"
-                  >
-                    <span className="font-semibold text-gold-bright">
-                      Waiting on:{' '}
-                    </span>
-                    {view.submissionProgress.waitingOnPlayerIds
-                      .map((id) => nameOf(view.players, id))
-                      .join(', ')}
-                  </p>
-                )}
+            <div className="relative flex flex-1 items-center justify-center">
+              <p className="text-xs text-moon-muted">
+                Spectating · Players are viewing their secret House cards.
+              </p>
             </div>
           )}
 
           {self && (
             <div
-              data-testid="prompt-action-footer"
-              className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-night-rim/35 pt-2"
+              className={`relative flex flex-col ${
+                sideBySide ? 'flex-1 items-start gap-3' : 'shrink-0 items-center gap-2'
+              }`}
             >
-              <button
-                type="button"
-                data-testid="prompt-primary-btn"
-                disabled={prompt.ready || isLocked}
-                onClick={() =>
-                  dispatchAction(
-                    {
-                      type: 'READY_HOUSE_VIEW',
-                      playerId: playerId!,
-                      stepId,
-                    },
-                    'card-play',
-                  )
-                }
-                className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+              {sideBySide && (
+                <div>
+                  {isMyTurn && (
+                    <div className="mb-1.5 flex justify-start">
+                      <span
+                        data-testid="your-turn-badge"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-gold-bright/80 bg-gold-seal px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-night-deep shadow-[0_2px_0_var(--color-gold-deep),0_4px_14px_rgba(200,162,86,0.35)]"
+                      >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-night-deep" />
+                        Inspect &amp; Confirm
+                      </span>
+                    </div>
+                  )}
+                  <h2 className="font-brush text-2xl leading-tight text-moon-cream">
+                    Inspect Your House Card
+                  </h2>
+                  <p className="mt-1 text-xs leading-snug text-moon-muted">
+                    Tap the card to cover or reveal it. Confirm when ready for the Ninja Draft.
+                  </p>
+                </div>
+              )}
+
+              <div
+                data-testid="prompt-action-footer"
+                className={`relative flex w-full shrink-0 flex-wrap items-center gap-2 ${
+                  sideBySide
+                    ? 'justify-start'
+                    : 'justify-center border-t border-night-rim/35 pt-2'
+                }`}
               >
-                {prompt.ready
-                  ? 'Ready · Waiting for others…'
-                  : isLocked
-                    ? 'Confirming…'
-                    : 'Ready for Draft'}
-              </button>
+                <button
+                  type="button"
+                  data-testid="prompt-primary-btn"
+                  disabled={prompt.ready || isLocked}
+                  onClick={() =>
+                    dispatchAction(
+                      {
+                        type: 'READY_HOUSE_VIEW',
+                        playerId: playerId!,
+                        stepId,
+                      },
+                      'card-play',
+                    )
+                  }
+                  className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+                >
+                  {prompt.ready
+                    ? 'Ready · Waiting for others…'
+                    : isLocked
+                      ? 'Confirming…'
+                      : 'Ready for Draft'}
+                </button>
+              </div>
             </div>
           )}
         </div>
       );
     }
 
-    // NINJA DRAFT (1 of 3, then 1 of 2) — First tap selects + shows rules, second tap or button confirms
+    // NINJA DRAFT — Smart 1-row OR 2+1 card sizing, fixed-height text panel, worded numbers in brush title
     if (prompt.kind === 'DRAFT_PICK') {
       const pack = self?.draftPack ?? [];
       const selectedCard =
@@ -712,104 +1133,88 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 text-center backdrop-blur-md md:h-auto md:gap-2 md:p-3 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 text-center backdrop-blur-md md:gap-2 md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             {isMyTurn && (
               <YourTurnPill label={`Draft Pick ${prompt.pickNumber}/2`} />
             )}
-            {!isPhone && (
-              <p className="text-[0.68rem] font-bold uppercase tracking-widest text-gold-bright">
-                Ninja Draft · Pick {prompt.pickNumber} of 2
-              </p>
-            )}
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
               {prompt.alreadyPicked
                 ? 'Card locked in — waiting for others…'
                 : prompt.pickNumber === 1
-                  ? 'Keep 1 Ninja card (pass 2 left)'
-                  : 'Keep 1 more card (discard the last)'}
+                  ? 'Keep one Ninja card, pass two left'
+                  : 'Keep one more card (discard the last)'}
             </h2>
           </div>
 
           {!prompt.alreadyPicked && self && pack.length > 0 && (
             <>
-              {isPhone ? (
-                <PhoneFitCardStage
-                  cardCount={pack.length}
-                  gapPx={pack.length >= 3 ? 6 : 12}
-                  testId="draft-card-row"
-                >
-                  {(cardW) =>
-                    pack.map((card) => (
-                      <NinjaCardFrame
-                        key={card.id}
-                        card={card}
-                        customWidthPx={cardW}
-                        selected={selectedDraftCardId === card.id}
-                        disabled={isLocked}
-                        onClick={() => handleDraftCardTap(card)}
-                        onExplain={onExplainCard}
-                        onPreviewStart={() => setHoveredCardId(card.id)}
-                        onPreviewEnd={() =>
-                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
-                        }
-                      />
-                    ))
-                  }
-                </PhoneFitCardStage>
-              ) : (
-                <div className="relative min-h-0 flex-1 md:overflow-y-auto">
-                  <motion.div
-                    key={`draft-pack-${prompt.pickNumber}`}
-                    initial={{ opacity: 0, x: 24 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.28, ease: 'easeOut' }}
-                    data-testid="draft-card-row"
-                    className="flex flex-nowrap items-center justify-center gap-2 py-0.5"
-                  >
-                    {pack.map((card) => (
-                      <NinjaCardFrame
-                        key={card.id}
-                        card={card}
-                        size={desktopCardSize}
-                        customWidthPx={
-                          pack.length >= 3 && isShortViewport ? 108 : undefined
-                        }
-                        selected={selectedDraftCardId === card.id}
-                        disabled={isLocked}
-                        onClick={() => handleDraftCardTap(card)}
-                        onExplain={onExplainCard}
-                        onPreviewStart={() => setHoveredCardId(card.id)}
-                        onPreviewEnd={() =>
-                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
-                        }
-                      />
-                    ))}
-                  </motion.div>
-
-                  {self.hand.length > 0 && (
-                    <p className="mt-1 text-[0.66rem] text-moon-muted">
-                      First keep pinned in your hand tray below ({self.hand[0]!.name}).
-                    </p>
-                  )}
-
-                  {view.submissionProgress?.waitingOnPlayerIds &&
-                    view.submissionProgress.waitingOnPlayerIds.length > 0 && (
-                      <p
-                        data-testid="waiting-on-names"
-                        className="mt-1.5 rounded-lg border border-night-rim/45 bg-night-deep/60 px-2.5 py-1 text-[0.64rem] text-moon-muted"
-                      >
-                        <span className="font-semibold text-gold-bright">
-                          Waiting on:{' '}
-                        </span>
-                        {view.submissionProgress.waitingOnPlayerIds
-                          .map((id) => nameOf(view.players, id))
-                          .join(', ')}
-                      </p>
-                    )}
-                </div>
-              )}
+              <SmartCardStage
+                cardCount={pack.length}
+                gapPx={pack.length >= 3 ? 8 : 12}
+                allowTwoPlusOne={isPhone}
+                maxCardWidthPx={isPhone ? 185 : 200}
+                testId="draft-card-row"
+              >
+                {({ cardWidthPx, useTwoPlusOne }) =>
+                  useTwoPlusOne ? (
+                    <div className="flex flex-col items-center justify-center gap-2">
+                      <div className="flex items-center justify-center gap-2">
+                        {pack.slice(0, 2).map((card) => (
+                          <NinjaCardFrame
+                            key={card.id}
+                            card={card}
+                            customWidthPx={cardWidthPx}
+                            selected={selectedDraftCardId === card.id}
+                            disabled={isLocked}
+                            onClick={() => handleDraftCardTap(card)}
+                            onExplain={onExplainCard}
+                            onPreviewStart={() => setHoveredCardId(card.id)}
+                            onPreviewEnd={() =>
+                              setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                            }
+                          />
+                        ))}
+                      </div>
+                      {pack[2] && (
+                        <NinjaCardFrame
+                          key={pack[2].id}
+                          card={pack[2]}
+                          customWidthPx={cardWidthPx}
+                          selected={selectedDraftCardId === pack[2].id}
+                          disabled={isLocked}
+                          onClick={() => handleDraftCardTap(pack[2]!)}
+                          onExplain={onExplainCard}
+                          onPreviewStart={() => setHoveredCardId(pack[2]!.id)}
+                          onPreviewEnd={() =>
+                            setHoveredCardId((cur) => (cur === pack[2]!.id ? null : cur))
+                          }
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-nowrap items-center justify-center gap-2">
+                      {pack.map((card) => (
+                        <NinjaCardFrame
+                          key={card.id}
+                          card={card}
+                          customWidthPx={cardWidthPx}
+                          selected={selectedDraftCardId === card.id}
+                          disabled={isLocked}
+                          enableHoverZoom
+                          onClick={() => handleDraftCardTap(card)}
+                          onExplain={onExplainCard}
+                          onPreviewStart={() => setHoveredCardId(card.id)}
+                          onPreviewEnd={() =>
+                            setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                          }
+                        />
+                      ))}
+                    </div>
+                  )
+                }
+              </SmartCardStage>
 
               <SelectedCardInfo
                 card={previewCard}
@@ -820,7 +1225,7 @@ export function CenterPrompt({
                 }}
                 emptyHint={
                   self.hand.length > 0 && isPhone
-                    ? `First keep: ${self.hand[0]!.name}. Select a card to read it`
+                    ? `First keep: ${self.hand[0]!.name} · Select a card to read it`
                     : 'Select a card to read it'
                 }
               />
@@ -860,35 +1265,43 @@ export function CenterPrompt({
       );
     }
 
-    // FIXED PHASE BEATS (ANNOUNCE / PHASE_END — identical fixed duration animation, no leak!)
+    // FIXED PHASE BEATS — short compact banner across center panel (never triggers layout jump)
     if (prompt.kind === 'PHASE_BEAT') {
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       return (
         <div
-          className={`paper-panel paper-deckled overflow-hidden rounded-2xl border-2 px-5 py-6 text-center backdrop-blur-md ${
+          data-testid="phase-beat-banner"
+          className={`paper-panel paper-deckled flex items-center justify-between gap-2 overflow-hidden rounded-2xl border-2 px-4 py-2.5 text-left backdrop-blur-md ${
             style ? style.border : 'border-gold-seal/65'
           }`}
         >
-          <p className="relative inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.2em] text-gold-bright">
-            {activeCat && <CategoryIcon category={activeCat} className="h-4 w-4" />}
-            {prompt.beat === 'ANNOUNCE' ? 'Phase Begins' : 'Phase Complete'}
-          </p>
-          <h2 className="font-brush relative mt-1 text-2xl text-moon-cream">
-            {phaseTitle(view.phase)}
-          </h2>
+          <div className="flex min-w-0 items-center gap-2">
+            {activeCat && (
+              <CategoryIcon category={activeCat} className="h-5 w-5 shrink-0 text-gold-bright" />
+            )}
+            <div className="min-w-0">
+              <p className="text-[0.62rem] font-bold uppercase tracking-[0.18em] text-gold-bright">
+                {prompt.beat === 'ANNOUNCE' ? 'Phase Begins' : 'Phase Complete'}
+              </p>
+              <h2 className="font-brush truncate text-lg leading-tight text-moon-cream sm:text-xl">
+                <BrushSafeText text={phaseTitle(view.phase)} />
+              </h2>
+            </div>
+          </div>
           {secondsLeft !== null && (
-            <p className="relative mt-2 text-xs text-moon-dim">
-              Advancing in {secondsLeft}s…
-            </p>
+            <span className="shrink-0 font-mono text-xs font-bold text-moon-dim">
+              {secondsLeft}s
+            </span>
           )}
         </div>
       );
     }
 
-    // NIGHT DECLARE (No-Tell Play or Pass for every living player)
+    // NIGHT DECLARE — single badge, auto-preselects when 1 playable card, dimmed hand when 0 matching cards
     if (prompt.kind === 'DECLARE_PHASE') {
       const matchingSet = new Set(prompt.matchingCardIds);
       const matchingCards = (self?.hand ?? []).filter((c) => matchingSet.has(c.id));
+      const allHandCards = self?.hand ?? [];
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const selectedCard =
         matchingCards.find((c) => c.id === selectedDeclareCardId) ?? null;
@@ -915,80 +1328,45 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 text-center backdrop-blur-md md:h-auto ${
-            isShortViewport || isPhone ? 'p-2.5' : 'p-3'
-          } ${
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 p-2.5 text-center backdrop-blur-md md:p-3 ${
             style ? style.border : 'border-night-rim'
           } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             {isMyTurn && (
-              <div className={isShortViewport ? 'mb-0.5 flex justify-center' : ''}>
-                <YourTurnPill label={`${phaseTitle(view.phase)} · Play or Pass`} />
-              </div>
+              <YourTurnPill label={`${shortPhaseTitle(view.phase)} · Play or Pass`} />
             )}
-            {!isPhone && (
-              <p className="inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-gold-bright">
-                {activeCat && (
-                  <CategoryIcon category={activeCat} className="h-3 w-3" />
-                )}
-                {phaseTitle(view.phase)} · Declare
-              </p>
-            )}
-            {(!isShortViewport || isPhone || !prompt.canAct || prompt.alreadyDeclared) && (
-              <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-                {!prompt.canAct
-                  ? 'Waiting for living players to declare…'
-                  : prompt.alreadyDeclared
-                    ? 'Locked in — waiting for others…'
-                    : matchingCards.length > 0
-                      ? 'Play a card or Pass?'
-                      : 'No matching card — tap Pass'}
-              </h2>
-            )}
+            <h2 className="font-brush text-base text-moon-cream sm:text-lg">
+              {!prompt.canAct
+                ? 'Waiting for living players to declare…'
+                : prompt.alreadyDeclared
+                  ? 'Locked in — waiting for others…'
+                  : matchingCards.length > 0
+                    ? 'Play a card or Pass?'
+                    : `You have no ${shortPhaseTitle(view.phase)} card, so pass`}
+            </h2>
           </div>
 
           {prompt.canAct && !prompt.alreadyDeclared && (
             <>
               {matchingCards.length > 0 ? (
                 <>
-                  {isPhone ? (
-                    <PhoneFitCardStage
-                      cardCount={matchingCards.length}
-                      gapPx={10}
-                      testId="declare-card-row"
-                    >
-                      {(cardW) =>
-                        matchingCards.map((card) => (
-                          <NinjaCardFrame
-                            key={card.id}
-                            card={card}
-                            customWidthPx={cardW}
-                            selected={selectedDeclareCardId === card.id}
-                            disabled={isLocked}
-                            onClick={() => handleDeclareCardTap(card)}
-                            onExplain={onExplainCard}
-                            onPreviewStart={() => setHoveredCardId(card.id)}
-                            onPreviewEnd={() =>
-                              setHoveredCardId((cur) => (cur === card.id ? null : cur))
-                            }
-                          />
-                        ))
-                      }
-                    </PhoneFitCardStage>
-                  ) : (
-                    <div className="relative min-h-0 flex-1 md:overflow-y-auto">
-                      <div
-                        data-testid="declare-card-row"
-                        className="flex flex-wrap justify-center gap-2 py-0.5"
-                      >
+                  <SmartCardStage
+                    cardCount={matchingCards.length}
+                    gapPx={10}
+                    maxCardWidthPx={isPhone ? 185 : 160}
+                    testId="declare-card-row"
+                  >
+                    {({ cardWidthPx }) => (
+                      <div className="flex flex-nowrap items-center justify-center gap-2.5">
                         {matchingCards.map((card) => (
                           <NinjaCardFrame
                             key={card.id}
                             card={card}
-                            size={desktopCardSize}
+                            customWidthPx={cardWidthPx}
                             selected={selectedDeclareCardId === card.id}
                             disabled={isLocked}
+                            enableHoverZoom
                             onClick={() => handleDeclareCardTap(card)}
                             onExplain={onExplainCard}
                             onPreviewStart={() => setHoveredCardId(card.id)}
@@ -998,8 +1376,8 @@ export function CenterPrompt({
                           />
                         ))}
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </SmartCardStage>
 
                   <SelectedCardInfo
                     card={previewCard}
@@ -1011,10 +1389,34 @@ export function CenterPrompt({
                   />
                 </>
               ) : (
-                <div className="relative flex flex-1 items-center justify-center">
-                  <p className="paper-sheet rounded-lg border border-night-rim/50 px-3 py-2 text-xs text-moon-muted">
-                    No matching card in hand. Tap Pass to keep timing hidden from the table.
-                  </p>
+                /* No matching card: show dimmed hand cards so the panel never feels like an empty box */
+                <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden">
+                  {allHandCards.length > 0 ? (
+                    <SmartCardStage
+                      cardCount={allHandCards.length}
+                      gapPx={10}
+                      maxCardWidthPx={isPhone ? 155 : 140}
+                      testId="dimmed-hand-row"
+                    >
+                      {({ cardWidthPx }) => (
+                        <div className="flex flex-nowrap items-center justify-center gap-2.5 opacity-45">
+                          {allHandCards.map((card) => (
+                            <NinjaCardFrame
+                              key={card.id}
+                              card={card}
+                              customWidthPx={cardWidthPx}
+                              onClick={() => onExplainCard(card)}
+                              onExplain={onExplainCard}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </SmartCardStage>
+                  ) : (
+                    <p className="text-xs text-moon-muted">
+                      Tap Pass to keep timing hidden from the table.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1078,7 +1480,11 @@ export function CenterPrompt({
                       'card-deal',
                     )
                   }
-                  className="btn-tab min-h-[44px] px-5 py-2 text-sm"
+                  className={
+                    matchingCards.length === 0
+                      ? 'btn-seal min-h-[44px] w-full px-5 py-2 text-sm'
+                      : 'btn-tab min-h-[44px] px-5 py-2 text-sm'
+                  }
                 >
                   Pass
                 </button>
@@ -1089,26 +1495,25 @@ export function CenterPrompt({
       );
     }
 
-    // WAITING FOR ACTION WITH NAMED TARGETS
+    // WAITING FOR ACTION WITH NAMED TARGETS (compact <=3 lines on phones)
     if (prompt.kind === 'WAITING_FOR_ACTION') {
       const actorName = nameOf(view.players, prompt.actorId);
       const targetNames = prompt.targetIds.map((id) => nameOf(view.players, id));
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       return (
         <div
-          className={`paper-panel paper-deckled space-y-2 overflow-hidden rounded-2xl border p-4 text-center backdrop-blur-md ${
+          className={`paper-panel paper-deckled space-y-1 overflow-hidden rounded-2xl border px-3 py-2.5 text-center backdrop-blur-md md:space-y-2 md:p-4 ${
             style ? style.border : 'border-night-rim'
           }`}
         >
-          <p className="relative inline-flex items-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-moon-muted">
+          <p className="relative inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-moon-muted">
             {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5" />}
-            {phaseTitle(view.phase)} · Resolving
+            {shortPhaseTitle(view.phase)} · Resolving
           </p>
-          <h2 className="font-brush relative text-xl text-moon-cream">
-            Waiting for {actorName}
+          <h2 className="font-brush relative text-lg leading-tight text-moon-cream md:text-xl">
+            <BrushSafeText text={`Waiting for ${actorName}`} />
           </h2>
-          <p className="relative text-xs text-moon-muted">
-            Resolving{' '}
+          <p className="relative truncate text-xs text-moon-muted">
             <span className="font-bold text-gold-bright">
               {prompt.cardKind.replace(/_/g, ' ')}
             </span>
@@ -1128,32 +1533,31 @@ export function CenterPrompt({
       );
     }
 
-    // WAITING FOR REACTION
+    // WAITING FOR REACTION (compact <=3 lines on phones)
     if (prompt.kind === 'WAITING_FOR_REACTION') {
       return (
-        <div className="paper-panel paper-deckled space-y-2 overflow-hidden rounded-2xl border-2 border-seal-crimson/80 p-4 text-center backdrop-blur-md">
-          <p className="relative inline-flex items-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-rose-200">
+        <div className="paper-panel paper-deckled space-y-1 overflow-hidden rounded-2xl border-2 border-seal-crimson/80 px-3 py-2.5 text-center backdrop-blur-md md:space-y-2 md:p-4">
+          <p className="relative inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-rose-200">
             <CategoryIcon category="REACTION" className="h-3.5 w-3.5" />
-            Lethal Attack · Reaction Window
+            Reaction Window
           </p>
-          <h2 className="font-brush relative text-xl text-moon-cream">
-            Waiting for {nameOf(view.players, prompt.targetId)} to react…
+          <h2 className="font-brush relative text-lg leading-tight text-moon-cream md:text-xl">
+            <BrushSafeText text={`Waiting for ${nameOf(view.players, prompt.targetId)}`} />
           </h2>
-          <p className="relative text-xs text-moon-muted">
+          <p className="relative truncate text-xs text-moon-muted">
             <span className="font-bold text-gold-bright">
               {nameOf(view.players, prompt.attackerId)}
             </span>{' '}
-            ({prompt.sourceCardKind.replace(/_/g, ' ')}) targeted{' '}
+            attacked{' '}
             <span className="font-bold text-moon-cream">
               {nameOf(view.players, prompt.targetId)}
             </span>
-            !
           </p>
         </div>
       );
     }
 
-    // REACT TO KILL (Target's no-tell reaction prompt) — First tap selects, second tap or button confirms
+    // REACT TO KILL — Smart card sizing, fixed-height text panel, never 1-tap confirm
     if (prompt.kind === 'REACT_TO_KILL') {
       const reactCards = (self?.hand ?? []).filter((c) =>
         prompt.playableReactionCardIds.includes(c.id),
@@ -1182,59 +1586,34 @@ export function CenterPrompt({
       };
 
       return (
-        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-seal-crimson p-2.5 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md md:h-auto md:p-3">
+        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-seal-crimson p-2.5 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md md:p-3">
           <div className="relative shrink-0">
             <YourTurnPill label="Under Attack · React!" />
-            {!isPhone && (
-              <p className="inline-flex items-center gap-1.5 text-[0.68rem] font-bold uppercase tracking-widest text-rose-200">
-                <CategoryIcon category="REACTION" className="h-3.5 w-3.5" />
-                Lethal Attack
-              </p>
-            )}
             <h2 className="font-brush text-base text-moon-cream sm:text-xl">
-              {nameOf(view.players, prompt.attackerId)} chose to KILL you!
+              <BrushSafeText
+                text={`${nameOf(view.players, prompt.attackerId)} chose to KILL you!`}
+              />
             </h2>
           </div>
 
           {reactCards.length > 0 ? (
             <>
-              {isPhone ? (
-                <PhoneFitCardStage
-                  cardCount={reactCards.length}
-                  gapPx={10}
-                  testId="react-card-row"
-                >
-                  {(cardW) =>
-                    reactCards.map((card) => (
-                      <NinjaCardFrame
-                        key={card.id}
-                        card={card}
-                        customWidthPx={cardW}
-                        selected={selectedReactCardId === card.id}
-                        disabled={isLocked}
-                        onClick={() => handleReactCardTap(card)}
-                        onExplain={onExplainCard}
-                        onPreviewStart={() => setHoveredCardId(card.id)}
-                        onPreviewEnd={() =>
-                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
-                        }
-                      />
-                    ))
-                  }
-                </PhoneFitCardStage>
-              ) : (
-                <div className="relative min-h-0 flex-1 md:overflow-y-auto">
-                  <div
-                    data-testid="react-card-row"
-                    className="flex flex-wrap justify-center gap-2 py-0.5"
-                  >
+              <SmartCardStage
+                cardCount={reactCards.length}
+                gapPx={10}
+                maxCardWidthPx={isPhone ? 185 : 165}
+                testId="react-card-row"
+              >
+                {({ cardWidthPx }) => (
+                  <div className="flex flex-nowrap items-center justify-center gap-2.5">
                     {reactCards.map((card) => (
                       <NinjaCardFrame
                         key={card.id}
                         card={card}
-                        size={desktopCardSize}
+                        customWidthPx={cardWidthPx}
                         selected={selectedReactCardId === card.id}
                         disabled={isLocked}
+                        enableHoverZoom
                         onClick={() => handleReactCardTap(card)}
                         onExplain={onExplainCard}
                         onPreviewStart={() => setHoveredCardId(card.id)}
@@ -1244,8 +1623,8 @@ export function CenterPrompt({
                       />
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </SmartCardStage>
 
               <SelectedCardInfo
                 card={previewCard}
@@ -1310,16 +1689,25 @@ export function CenterPrompt({
       );
     }
 
-    // ACTOR: PICK SINGLE TARGET (4-col 36px chips inside prompt; first tap selects gold outline, button/second tap confirms)
+    // ACTOR: PICK SINGLE TARGET — card context strip, action-specific button, laptop picks via ring seats!
     if (prompt.kind === 'PICK_TARGET') {
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
-      const cardLabel = prompt.cardKind.replace(/_/g, ' ');
-      const chosenPlayer =
-        view.players.find((p) => p.id === selectedSingleTargetId) ?? null;
+      const chosenId = selectedTargets[0] ?? null;
+      const chosenPlayer = view.players.find((p) => p.id === chosenId) ?? null;
+      const chosenLabel = chosenPlayer
+        ? chosenPlayer.id === playerId
+          ? 'yourself'
+          : chosenPlayer.name
+        : null;
+      const isLethal =
+        prompt.cardKind === 'BLIND_ASSASSIN' ||
+        prompt.cardKind === 'JUDGE' ||
+        prompt.cardKind === 'SHINOBI';
+      const actionMeta = getTargetActionMeta(prompt.cardKind, chosenLabel);
 
       const handlePickChip = (tid: string) => {
         if (isLocked) return;
-        if (selectedSingleTargetId === tid) {
+        if (chosenId === tid) {
           dispatchAction(
             {
               type: 'SELECT_TARGET',
@@ -1330,32 +1718,45 @@ export function CenterPrompt({
             'card-play',
           );
         } else {
-          setSelectedSingleTargetId(tid);
+          onToggleTarget(tid);
         }
       };
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-2.5 text-center backdrop-blur-md md:p-3 ${
             style ? style.border : 'border-gold-seal/70'
           } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label={`${cardLabel} · Choose Target`} />
+            <YourTurnPill label="Choose Target" />
             <h2 className="font-brush text-lg text-moon-cream">
               Choose a player
             </h2>
           </div>
 
-          <div className="relative flex min-h-0 flex-1 items-center justify-center md:overflow-y-auto">
-            <CompactTargetGrid
-              players={view.players}
-              validTargetIds={prompt.validTargetIds}
-              selectedIds={selectedSingleTargetId ? [selectedSingleTargetId] : []}
-              selfId={playerId}
-              onSelectTarget={handlePickChip}
-            />
-          </div>
+          <PlayedCardContextStrip cardKind={prompt.cardKind} />
+
+          {isLaptopPlus ? (
+            <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-2">
+              <p className="text-xs text-moon-muted">
+                {chosenPlayer
+                  ? `Selected: ${chosenPlayer.id === playerId ? 'You (Warning: self-target!)' : chosenPlayer.name}`
+                  : 'Click a highlighted seat around the table to select a target.'}
+              </p>
+            </div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+              <CompactTargetGrid
+                players={view.players}
+                validTargetIds={prompt.validTargetIds}
+                selectedIds={chosenId ? [chosenId] : []}
+                selfId={playerId}
+                isLethal={isLethal}
+                onSelectTarget={handlePickChip}
+              />
+            </div>
+          )}
 
           <div
             data-testid="prompt-action-footer"
@@ -1377,43 +1778,62 @@ export function CenterPrompt({
                   'card-play',
                 );
               }}
-              className={
-                chosenPlayer
-                  ? 'btn-seal min-h-[44px] px-6 py-2 text-sm'
-                  : 'btn-tab min-h-[44px] px-5 py-2 text-sm opacity-75'
-              }
+              className={actionMeta.buttonClass}
             >
-              {chosenPlayer
-                ? `Target ${chosenPlayer.name}`
-                : 'Select a Player'}
+              {actionMeta.label}
             </button>
           </div>
         </div>
       );
     }
 
-    // ACTOR: SHAPESHIFTER PICK TWO TARGETS
+    // ACTOR: SHAPESHIFTER PICK TWO TARGETS — card context, worded title, laptop picks via ring seats!
     if (prompt.kind === 'PICK_TWO_TARGETS') {
+      const nameA = selectedTargets[0]
+        ? selectedTargets[0] === playerId
+          ? 'You'
+          : nameOf(view.players, selectedTargets[0])
+        : null;
+      const nameB = selectedTargets[1]
+        ? selectedTargets[1] === playerId
+          ? 'You'
+          : nameOf(view.players, selectedTargets[1])
+        : null;
+
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Shapeshifter · Pick 2" />
+            <YourTurnPill label={`Pick Two (${selectedTargets.length}/2)`} />
             <h2 className="font-brush text-lg text-moon-cream">
-              Select 2 distinct players ({selectedTargets.length}/2)
+              Select two distinct players
             </h2>
           </div>
 
-          <div className="relative flex min-h-0 flex-1 items-center justify-center md:overflow-y-auto">
-            <CompactTargetGrid
-              players={view.players}
-              validTargetIds={prompt.validTargetIds}
-              selectedIds={selectedTargets}
-              selfId={playerId}
-              onSelectTarget={onToggleTarget}
-            />
-          </div>
+          <PlayedCardContextStrip cardKind="SHAPESHIFTER" />
+
+          {isLaptopPlus ? (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+              <p className="text-xs text-moon-muted">
+                {nameA && nameB
+                  ? `Selected: ${nameA} and ${nameB}`
+                  : nameA
+                    ? `First target: ${nameA} — click one more seat around the table.`
+                    : 'Click two highlighted seats around the table.'}
+              </p>
+            </div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+              <CompactTargetGrid
+                players={view.players}
+                validTargetIds={prompt.validTargetIds}
+                selectedIds={selectedTargets}
+                selfId={playerId}
+                onSelectTarget={onToggleTarget}
+              />
+            </div>
+          )}
 
           <div
             data-testid="prompt-action-footer"
@@ -1437,7 +1857,7 @@ export function CenterPrompt({
               }
               className="btn-seal min-h-[44px] px-5 py-2 text-sm"
             >
-              Inspect Both Houses
+              {nameA && nameB ? `Look at ${nameA} & ${nameB}` : 'Select Two Players'}
             </button>
           </div>
         </div>
@@ -1446,9 +1866,11 @@ export function CenterPrompt({
 
     // ACTOR: SHAPESHIFTER DECIDE SWAP
     if (prompt.kind === 'DECIDE_SWAP') {
+      const nameA = nameOf(view.players, prompt.targetAId);
+      const nameB = nameOf(view.players, prompt.targetBId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Shapeshifter · Swap?" />
@@ -1457,47 +1879,29 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          {isPhone ? (
-            <PhoneFitCardStage
-              cardCount={2}
-              gapPx={18}
-              extraHeightReservePx={24}
-              maxCardWidthPx={155}
-            >
-              {(cardW) => (
-                <>
-                  <div className="flex flex-col items-center gap-1">
-                    <span className="max-w-[130px] truncate text-xs font-bold text-moon-cream">
-                      {nameOf(view.players, prompt.targetAId)}
-                    </span>
-                    <HouseCardFrame card={prompt.houseA} customWidthPx={cardW} />
-                  </div>
-                  <div className="flex flex-col items-center gap-1">
-                    <span className="max-w-[130px] truncate text-xs font-bold text-moon-cream">
-                      {nameOf(view.players, prompt.targetBId)}
-                    </span>
-                    <HouseCardFrame card={prompt.houseB} customWidthPx={cardW} />
-                  </div>
-                </>
-              )}
-            </PhoneFitCardStage>
-          ) : (
-            <div className="relative flex flex-wrap items-center justify-center gap-4 py-1">
-              <div className="flex flex-col items-center gap-1">
-                <span className="text-xs font-bold text-moon-cream">
-                  {nameOf(view.players, prompt.targetAId)}
-                </span>
-                <HouseCardFrame card={prompt.houseA} size="sm" />
+          <SmartCardStage
+            cardCount={2}
+            gapPx={16}
+            extraHeightReservePx={24}
+            maxCardWidthPx={160}
+          >
+            {({ cardWidthPx }) => (
+              <div className="flex items-center justify-center gap-4">
+                <div className="flex flex-col items-center gap-1">
+                  <span className="max-w-[130px] truncate text-xs font-bold text-moon-cream">
+                    {nameA}
+                  </span>
+                  <HouseCardFrame card={prompt.houseA} customWidthPx={cardWidthPx} />
+                </div>
+                <div className="flex flex-col items-center gap-1">
+                  <span className="max-w-[130px] truncate text-xs font-bold text-moon-cream">
+                    {nameB}
+                  </span>
+                  <HouseCardFrame card={prompt.houseB} customWidthPx={cardWidthPx} />
+                </div>
               </div>
-              <span className="text-lg font-black text-gold-bright">⇄</span>
-              <div className="flex flex-col items-center gap-1">
-                <span className="text-xs font-bold text-moon-cream">
-                  {nameOf(view.players, prompt.targetBId)}
-                </span>
-                <HouseCardFrame card={prompt.houseB} size="sm" />
-              </div>
-            </div>
-          )}
+            )}
+          </SmartCardStage>
 
           <div
             data-testid="prompt-action-footer"
@@ -1515,7 +1919,7 @@ export function CenterPrompt({
               }
               className="btn-seal-crimson min-h-[44px] px-4 py-2 text-sm"
             >
-              Swap Houses
+              Swap {nameA} and {nameB}
             </button>
             <button
               type="button"
@@ -1535,7 +1939,7 @@ export function CenterPrompt({
       );
     }
 
-    // ACTOR: GRAVE DIGGER PICK — First tap selects + shows rules, second tap or button confirms
+    // ACTOR: GRAVE DIGGER PICK — Smart sizing, fixed-height text panel, worded brush title
     if (prompt.kind === 'GRAVE_DIGGER_PICK') {
       const selectedCard =
         prompt.offeredCards.find((c) => c.id === gdSelectedCardId) ?? null;
@@ -1567,52 +1971,31 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:gap-2 md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:gap-2 md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Grave Digger · Recover 1" />
+            <YourTurnPill label="Grave Digger · Recover" />
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              Pick 1 discarded card to play or keep
+              Pick one discarded card to play or keep
             </h2>
           </div>
 
-          {isPhone ? (
-            <PhoneFitCardStage
-              cardCount={prompt.offeredCards.length}
-              gapPx={10}
-              testId="grave-digger-card-row"
-            >
-              {(cardW) =>
-                prompt.offeredCards.map((card) => (
-                  <NinjaCardFrame
-                    key={card.id}
-                    card={card}
-                    customWidthPx={cardW}
-                    selected={gdSelectedCardId === card.id}
-                    disabled={isLocked}
-                    onClick={() => handleGdCardTap(card)}
-                    onExplain={onExplainCard}
-                    onPreviewStart={() => setHoveredCardId(card.id)}
-                    onPreviewEnd={() =>
-                      setHoveredCardId((cur) => (cur === card.id ? null : cur))
-                    }
-                  />
-                ))
-              }
-            </PhoneFitCardStage>
-          ) : (
-            <div className="relative min-h-0 flex-1 md:overflow-y-auto">
-              <div
-                data-testid="grave-digger-card-row"
-                className="flex flex-wrap justify-center gap-2.5 py-0.5"
-              >
+          <SmartCardStage
+            cardCount={prompt.offeredCards.length}
+            gapPx={10}
+            maxCardWidthPx={isPhone ? 185 : 160}
+            testId="grave-digger-card-row"
+          >
+            {({ cardWidthPx }) => (
+              <div className="flex flex-nowrap items-center justify-center gap-2.5">
                 {prompt.offeredCards.map((card) => (
                   <NinjaCardFrame
                     key={card.id}
                     card={card}
-                    size={desktopCardSize}
+                    customWidthPx={cardWidthPx}
                     selected={gdSelectedCardId === card.id}
                     disabled={isLocked}
+                    enableHoverZoom
                     onClick={() => handleGdCardTap(card)}
                     onExplain={onExplainCard}
                     onPreviewStart={() => setHoveredCardId(card.id)}
@@ -1622,8 +2005,8 @@ export function CenterPrompt({
                   />
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </SmartCardStage>
 
           <SelectedCardInfo
             card={previewCard}
@@ -1704,28 +2087,23 @@ export function CenterPrompt({
 
     // ACTOR: TROUBLEMAKER DECIDE REVEAL
     if (prompt.kind === 'DECIDE_REVEAL') {
+      const targetName = nameOf(view.players, prompt.targetId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Troublemaker · Expose?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              {nameOf(view.players, prompt.targetId)}&apos;s House
+              <BrushSafeText text={`${targetName}'s House`} />
             </h2>
           </div>
 
-          {isPhone ? (
-            <PhoneFitCardStage cardCount={1} maxCardWidthPx={210}>
-              {(cardW) => (
-                <HouseCardFrame card={prompt.houseCard} customWidthPx={cardW} />
-              )}
-            </PhoneFitCardStage>
-          ) : (
-            <div className="relative flex justify-center py-1">
-              <HouseCardFrame card={prompt.houseCard} size="sm" />
-            </div>
-          )}
+          <SmartCardStage cardCount={1} maxCardWidthPx={210}>
+            {({ cardWidthPx }) => (
+              <HouseCardFrame card={prompt.houseCard} customWidthPx={cardWidthPx} />
+            )}
+          </SmartCardStage>
 
           <div
             data-testid="prompt-action-footer"
@@ -1743,7 +2121,7 @@ export function CenterPrompt({
               }
               className="btn-seal-crimson min-h-[44px] px-4 py-2 text-sm"
             >
-              Expose Publicly
+              Expose {targetName}
             </button>
             <button
               type="button"
@@ -1765,12 +2143,12 @@ export function CenterPrompt({
 
     // ACTOR: SPIRIT MERCHANT PEEK
     if (prompt.kind === 'SPIRIT_MERCHANT_PEEK') {
-      const activeTargetId = smTargetId ?? prompt.validTargetIds[0] ?? null;
+      const activeTargetId = selectedTargets[0] ?? prompt.validTargetIds[0] ?? null;
       const activeTarget = view.players.find((p) => p.id === activeTargetId);
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant · Inspect" />
@@ -1779,16 +2157,28 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          <div className="relative flex min-h-0 flex-1 items-center justify-center md:overflow-y-auto">
-            <CompactTargetGrid
-              players={view.players}
-              validTargetIds={prompt.validTargetIds}
-              selectedIds={activeTargetId ? [activeTargetId] : []}
-              selfId={playerId}
-              showTokenCount
-              onSelectTarget={(tid) => setSmTargetId(tid)}
-            />
-          </div>
+          <PlayedCardContextStrip cardKind="SPIRIT_MERCHANT" />
+
+          {isLaptopPlus ? (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+              <p className="text-xs text-moon-muted">
+                {activeTarget
+                  ? `Inspecting: ${activeTarget.name} (click another seat to switch)`
+                  : 'Click a highlighted seat around the table.'}
+              </p>
+            </div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+              <CompactTargetGrid
+                players={view.players}
+                validTargetIds={prompt.validTargetIds}
+                selectedIds={activeTargetId ? [activeTargetId] : []}
+                selfId={playerId}
+                showTokenCount
+                onSelectTarget={onToggleTarget}
+              />
+            </div>
+          )}
 
           {activeTarget && (
             <div
@@ -1813,7 +2203,7 @@ export function CenterPrompt({
                 }
                 className="btn-seal min-h-[44px] px-4 py-2 text-xs"
               >
-                Peek {activeTarget.name}&apos;s House
+                Look at {activeTarget.name}&apos;s House
               </button>
               {Array.from({ length: activeTarget.tokenCount }, (_, idx) => (
                 <button
@@ -1835,7 +2225,7 @@ export function CenterPrompt({
                   }
                   className="btn-tab btn-tab-gold min-h-[44px] px-3 py-2 text-xs"
                 >
-                  Token #{idx + 1}
+                  Peek Token #{idx + 1}
                 </button>
               ))}
             </div>
@@ -1847,16 +2237,19 @@ export function CenterPrompt({
     // ACTOR: SPIRIT MERCHANT SWAP
     if (prompt.kind === 'SPIRIT_MERCHANT_SWAP') {
       const myTokens = self?.tokens ?? [];
+      const targetName = nameOf(view.players, prompt.targetId);
+      const summaryLine = prompt.peekedHouse
+        ? `${targetName} is ${formatHouseWords(prompt.peekedHouse)}`
+        : `${targetName}'s Token #${(prompt.peekedTokenIndex ?? 0) + 1} = ${prompt.peekedTokenValue} Honor`;
+
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant · Swap?" />
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              {prompt.peekedHouse
-                ? `${nameOf(view.players, prompt.targetId)} is ${formatHouse(prompt.peekedHouse)}`
-                : `${nameOf(view.players, prompt.targetId)}'s Token #${(prompt.peekedTokenIndex ?? 0) + 1} = ${prompt.peekedTokenValue} Honor`}
+              <BrushSafeText text={summaryLine} />
             </h2>
           </div>
 
@@ -1948,12 +2341,13 @@ export function CenterPrompt({
 
     // ACTOR: THIEF STEAL
     if (prompt.kind === 'THIEF_STEAL') {
+      const chosenThiefId = selectedTargets[0] ?? null;
       const chosenThiefTarget =
-        view.players.find((p) => p.id === thiefTargetId) ?? null;
+        view.players.find((p) => p.id === chosenThiefId) ?? null;
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Thief · Steal Honor" />
@@ -1962,16 +2356,28 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          <div className="relative flex min-h-0 flex-1 items-center justify-center md:overflow-y-auto">
-            <CompactTargetGrid
-              players={view.players}
-              validTargetIds={prompt.validTargetIds}
-              selectedIds={thiefTargetId ? [thiefTargetId] : []}
-              selfId={playerId}
-              showTokenCount
-              onSelectTarget={(tid) => setThiefTargetId(tid)}
-            />
-          </div>
+          <PlayedCardContextStrip cardKind="THIEF" />
+
+          {isLaptopPlus ? (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+              <p className="text-xs text-moon-muted">
+                {chosenThiefTarget
+                  ? `Stealing from ${chosenThiefTarget.name} (${chosenThiefTarget.tokenCount} tokens)`
+                  : 'Click a highlighted seat around the table, or decline.'}
+              </p>
+            </div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+              <CompactTargetGrid
+                players={view.players}
+                validTargetIds={prompt.validTargetIds}
+                selectedIds={chosenThiefId ? [chosenThiefId] : []}
+                selfId={playerId}
+                showTokenCount
+                onSelectTarget={onToggleTarget}
+              />
+            </div>
+          )}
 
           <div
             data-testid="prompt-action-footer"
@@ -2024,28 +2430,23 @@ export function CenterPrompt({
 
     // ACTOR: SHINOBI DECIDE KILL
     if (prompt.kind === 'SHINOBI_DECIDE_KILL') {
+      const targetName = nameOf(view.players, prompt.targetId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-indigo-400/80 p-2.5 text-center backdrop-blur-md md:h-auto md:p-3.5 ${turnFrameClass}`}
+          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-indigo-400/80 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Shinobi · Kill or Spare?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              {nameOf(view.players, prompt.targetId)}&apos;s House
+              <BrushSafeText text={`${targetName}'s House`} />
             </h2>
           </div>
 
-          {isPhone ? (
-            <PhoneFitCardStage cardCount={1} maxCardWidthPx={210}>
-              {(cardW) => (
-                <HouseCardFrame card={prompt.houseCard} customWidthPx={cardW} />
-              )}
-            </PhoneFitCardStage>
-          ) : (
-            <div className="relative flex justify-center py-1">
-              <HouseCardFrame card={prompt.houseCard} size="sm" />
-            </div>
-          )}
+          <SmartCardStage cardCount={1} maxCardWidthPx={210}>
+            {({ cardWidthPx }) => (
+              <HouseCardFrame card={prompt.houseCard} customWidthPx={cardWidthPx} />
+            )}
+          </SmartCardStage>
 
           <div
             data-testid="prompt-action-footer"
@@ -2063,7 +2464,7 @@ export function CenterPrompt({
               }
               className="btn-seal-crimson min-h-[44px] px-5 py-2 text-sm"
             >
-              KILL
+              Kill {targetName}
             </button>
             <button
               type="button"
@@ -2076,7 +2477,7 @@ export function CenterPrompt({
               }
               className="btn-tab min-h-[44px] px-5 py-2 text-sm"
             >
-              Spare
+              Spare {targetName}
             </button>
           </div>
         </div>
@@ -2088,11 +2489,11 @@ export function CenterPrompt({
 
   return (
     <motion.div
-      key={`${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}`}
-      initial={{ opacity: 0, scale: 0.97 }}
+      key={`${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}-${activePeekResult?.id ?? ''}`}
+      initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.24, ease: 'easeOut' }}
-      className="flex min-h-0 flex-1 flex-col md:max-h-full md:flex-initial"
+      transition={{ duration: 0.2, ease: 'easeOut' }}
+      className="flex h-full min-h-0 max-h-full flex-col justify-center overflow-hidden"
     >
       {renderContent()}
     </motion.div>

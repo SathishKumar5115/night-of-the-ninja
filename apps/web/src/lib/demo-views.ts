@@ -4,6 +4,7 @@ import type {
   LeaderboardResponse,
   NinjaCard,
   PlayerGameView,
+  PlayerKnowledgeEntry,
   PublicPlayerView,
   PublicProfile,
 } from '@notn/shared';
@@ -109,6 +110,8 @@ export interface DemoFixture {
   guidebookTab?: 'cards' | 'rules';
   openTutorial?: boolean;
   explainCard?: NinjaCard;
+  initialPeekResult?: PlayerKnowledgeEntry | null;
+  initialKillMoment?: { id: string; text: string } | null;
   openAuth?: boolean;
   openSettings?: boolean;
   demoUser?: AuthUser | null;
@@ -337,6 +340,121 @@ export function getDemoFixture(screen: string): DemoFixture | null {
           },
         },
       };
+
+    case 'phase-beat':
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_BLIND_ASSASSIN',
+          nightStep: 'ANNOUNCE',
+          players: makePlayers(7),
+          prompt: { kind: 'PHASE_BEAT', beat: 'ANNOUNCE' },
+        },
+      };
+
+    case 'no-matching-card':
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_SPY',
+          nightStep: 'DECLARE',
+          players: makePlayers(7),
+          self: {
+            ...base.self!,
+            hand: [DEMO_CARDS.shapeshifter!, DEMO_CARDS.shinobi3!],
+          },
+          submissionProgress: { submitted: 3, total: 7 },
+          prompt: {
+            kind: 'DECLARE_PHASE',
+            canAct: true,
+            alreadyDeclared: false,
+            matchingCardIds: [],
+          },
+        },
+      };
+
+    case 'peek-result': {
+      const peekPlayers = makePlayers(7);
+      peekPlayers[3]!.name = 'Bot 4';
+      return {
+        playerId: 'p-1',
+        initialPeekResult: {
+          id: 'peek-demo-1',
+          round: 2,
+          kind: 'SPY_PEEK',
+          targetId: 'p-4',
+          houseCard: { id: 'crane-2', house: 'CRANE', rank: 2 },
+        },
+        view: {
+          ...base,
+          phase: 'NIGHT_SPY',
+          nightStep: 'RESOLVE',
+          players: peekPlayers,
+          prompt: {
+            kind: 'WAITING_FOR_ACTION',
+            actorId: 'p-2',
+            cardKind: 'SPY',
+            targetIds: ['p-5'],
+          },
+        },
+      };
+    }
+
+    case 'names-check-11p': {
+      const namedPlayers = makePlayers(11);
+      namedPlayers[0]!.name = 'Healer';
+      namedPlayers[3]!.name = 'Bot 4';
+      namedPlayers[5]!.name = 'Shinobi #5711';
+      namedPlayers[1]!.playedCards = [
+        {
+          id: 'troublemaker-3',
+          kind: 'TROUBLEMAKER',
+          category: 'TRICKSTER',
+          name: 'Troublemaker',
+          initiative: 3,
+          description: "Look at another player's HOUSE card. You may reveal it.",
+        },
+      ];
+      namedPlayers[2]!.revealedHouse = { id: 'crane-1', house: 'CRANE', rank: 1 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'RESOLVE',
+          players: namedPlayers,
+          prompt: {
+            kind: 'WAITING_FOR_ACTION',
+            actorId: 'p-2',
+            cardKind: 'TROUBLEMAKER',
+            targetIds: ['p-4'],
+          },
+        },
+      };
+    }
+
+    case 'names-target-11p': {
+      const namedPlayers = makePlayers(11);
+      namedPlayers[0]!.name = 'Healer';
+      namedPlayers[3]!.name = 'Bot 4';
+      namedPlayers[5]!.name = 'Shinobi #5711';
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_BLIND_ASSASSIN',
+          nightStep: 'RESOLVE',
+          players: namedPlayers,
+          prompt: {
+            kind: 'PICK_TARGET',
+            cardKind: 'BLIND_ASSASSIN',
+            validTargetIds: namedPlayers.map((p) => p.id),
+          },
+        },
+      };
+    }
 
     case 'night-waiting': {
       const waitPlayers = makePlayers(7);

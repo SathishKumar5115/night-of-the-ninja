@@ -248,7 +248,7 @@ async function advanceOneStepForAllPages(pages: Page[]): Promise<void> {
       continue;
     }
 
-    const draftHeading = page.getByText(/Keep 1 (Ninja card|more card)/);
+    const draftHeading = page.getByText(/Keep one (Ninja card|more card)/);
     if (await draftHeading.isVisible().catch(() => false)) {
       const draftCard = page
         .locator('[data-testid="draft-card-row"] [data-card-kind]')
@@ -343,7 +343,7 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
       await expect(p4ReadyBtn).toBeDisabled({ timeout: 250 });
 
       // Even if a second click is attempted rapidly (or forced), Draft Pick 1 arrives with ZERO red error banner
-      await expect(pages[3]!.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({
+      await expect(pages[3]!.getByText(/Draft Pick 1\/2/)).toBeVisible({
         timeout: 10_000,
       });
 
@@ -408,7 +408,7 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
 
       // All 4 clients must catch up to Round 2 Inspect Your House Card
       for (const p of pages) {
-        await expect(p.getByText('Round 2 · Secret Allegiance')).toBeVisible({
+        await expect(p.getByText('R2 · Secret House')).toBeVisible({
           timeout: 8_000,
         });
       }
@@ -474,7 +474,7 @@ test.describe.serial('Stale stepId reproduction and resilience', () => {
 
       // Everyone reaches Round 2 Draft Pick 1 with zero stale errors!
       for (const p of pages) {
-        await expect(p.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({
+        await expect(p.getByText(/Draft Pick 1\/2/)).toBeVisible({
           timeout: 10_000,
         });
         await expect(p.getByText(/Stale action stepId/i)).toHaveCount(0);

@@ -5,6 +5,7 @@ import type {
   GameAction,
   NinjaCard,
   PlayerGameView,
+  PlayerKnowledgeEntry,
   PublicLogEntry,
   TestTableMeta,
 } from '@notn/shared';
@@ -15,6 +16,8 @@ import { soundManager } from '../lib/audio.js';
 import {
   classifyToastEvent,
   formatCompactLog,
+  isDawnRecapLog,
+  isKillLog,
   type ToastNotice,
 } from '../lib/log-format.js';
 import {
@@ -25,14 +28,16 @@ import {
 import {
   CATEGORY_STYLES,
   formatHouse,
+  getCardArtBase,
   houseBadgeClass,
   isDawnPhase,
   phaseTitle,
   phaseToCategory,
+  shortPhaseTitle,
 } from '../lib/theme.js';
 import { CardExplainModal } from './CardExplainModal.js';
 import { NinjaCardFrame } from './CardFrame.js';
-import { CenterPrompt } from './CenterPrompt.js';
+import { CenterPrompt, type KillMomentNotice } from './CenterPrompt.js';
 import { CountdownRing } from './CountdownRing.js';
 import { EventToast } from './EventToast.js';
 import { IntelDrawer } from './IntelDrawer.js';
@@ -77,6 +82,8 @@ interface GameTableProps {
   onOpenSettings: () => void;
   onReturnHome: () => void;
   initialExplainCard?: NinjaCard | null;
+  initialPeekResult?: PlayerKnowledgeEntry | null;
+  initialKillMoment?: KillMomentNotice | null;
 }
 
 function getStepDurationSeconds(view: PlayerGameView): number {
@@ -118,7 +125,7 @@ function isPlayerActionNeeded(view: PlayerGameView): boolean {
   return false;
 }
 
-function buildStatusLineText(view: PlayerGameView): string {
+function buildStatusLineText(view: PlayerGameView, compact: boolean): string {
   const nameOf = (id: string) =>
     view.players.find((p) => p.id === id)?.name ?? id;
   const pr = view.prompt;
@@ -139,26 +146,38 @@ function buildStatusLineText(view: PlayerGameView): string {
     if (pr.kind === 'WAITING_FOR_ACTION') {
       const actor = nameOf(pr.actorId);
       const targets = pr.targetIds.map(nameOf);
-      const phaseLabel = phaseTitle(view.phase).replace(/^Night \d+ · /, '');
+      if (compact) {
+        return targets.length > 0
+          ? `${actor} on ${targets.join(' & ')}`
+          : `${actor} is choosing`;
+      }
+      const phaseLabel = shortPhaseTitle(view.phase);
       return targets.length > 0
-        ? `${phaseLabel} phase: ${actor} on ${targets.join(' & ')}`
-        : `${phaseLabel} phase: ${actor} is choosing`;
+        ? `${phaseLabel}: ${actor} on ${targets.join(' & ')}`
+        : `${phaseLabel}: ${actor} is choosing`;
     }
     if (pr.kind === 'WAITING_FOR_REACTION') {
-      return `Reaction window: waiting on ${nameOf(pr.targetId)}`;
+      return `Waiting on ${nameOf(pr.targetId)} to react`;
     }
     if (pr.kind === 'REACT_TO_KILL') {
-      return `${nameOf(pr.attackerId)} attacked you — react now`;
+      return compact
+        ? 'Your turn: react now'
+        : `${nameOf(pr.attackerId)} attacked you — react now`;
     }
     if (pr.kind === 'DECLARE_PHASE') {
+      if (compact) {
+        return pr.alreadyDeclared
+          ? 'Locked in · waiting'
+          : 'Your turn: play or pass';
+      }
       return pr.alreadyDeclared
-        ? `${phaseTitle(view.phase)}: locked in, waiting for others`
-        : `${phaseTitle(view.phase)}: play a card or pass`;
+        ? `${shortPhaseTitle(view.phase)}: locked in, waiting for others`
+        : `${shortPhaseTitle(view.phase)}: play a card or pass`;
     }
     if (pr.kind === 'PHASE_BEAT') {
       return pr.beat === 'ANNOUNCE'
-        ? `${phaseTitle(view.phase)} begins`
-        : `${phaseTitle(view.phase)} complete`;
+        ? `${shortPhaseTitle(view.phase)} begins`
+        : `${shortPhaseTitle(view.phase)} complete`;
     }
     if (
       pr.kind === 'PICK_TARGET' ||
@@ -171,14 +190,16 @@ function buildStatusLineText(view: PlayerGameView): string {
       pr.kind === 'THIEF_STEAL' ||
       pr.kind === 'SHINOBI_DECIDE_KILL'
     ) {
-      return `${phaseTitle(view.phase)}: your turn to choose`;
+      return compact
+        ? 'Your turn: choose now'
+        : `${shortPhaseTitle(view.phase)}: your turn to choose`;
     }
   }
 
-  if (view.phase === 'HOUSE_REVEAL') return 'Dawn: surviving Houses revealed';
-  if (view.phase === 'SCORING') return 'Dawn: Honor tokens awarded';
-  if (view.phase === 'GAME_OVER') return 'Match complete — final standings';
-  return phaseTitle(view.phase);
+  if (view.phase === 'HOUSE_REVEAL') return 'Dawn: Houses revealed';
+  if (view.phase === 'SCORING') return 'Dawn: Honor awarded';
+  if (view.phase === 'GAME_OVER') return 'Match complete';
+  return shortPhaseTitle(view.phase);
 }
 
 function IntelEyeIcon({ className = 'h-4 w-4' }: { className?: string }) {
@@ -199,6 +220,18 @@ function IntelEyeIcon({ className = 'h-4 w-4' }: { className?: string }) {
   );
 }
 
+function isCompletedPeek(entry: PlayerKnowledgeEntry): boolean {
+  if (entry.kind === 'SPY_PEEK' || entry.kind === 'MYSTIC_PEEK') return true;
+  if (entry.kind === 'SPIRIT_MERCHANT_HOUSE' || entry.kind === 'SPIRIT_MERCHANT_TOKEN') {
+    return true;
+  }
+  if (entry.kind === 'GRAVE_DIGGER_PICK') return true;
+  if (entry.kind === 'SHAPESHIFTER_RESULT') return entry.swapped !== null;
+  if (entry.kind === 'TROUBLEMAKER_PEEK') return entry.revealed !== null;
+  if (entry.kind === 'SHINOBI_PEEK') return entry.killed !== null;
+  return false;
+}
+
 export function GameTable({
   view,
   playerId,
@@ -217,8 +250,12 @@ export function GameTable({
   onOpenSettings,
   onReturnHome,
   initialExplainCard = null,
+  initialPeekResult = null,
+  initialKillMoment = null,
 }: GameTableProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
+  const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
+  const isSmallLaptop = useMediaQuery('(min-width: 1024px) and (max-width: 1279px)');
   const isLaptop = useMediaQuery('(min-width: 1024px)');
   const isTabletLandscape = useMediaQuery(
     '(min-width: 768px) and (max-width: 1023px) and (orientation: landscape)',
@@ -237,10 +274,16 @@ export function GameTable({
   // Private client-only per-seat guesses (never transmitted to server; cleared every round)
   const [seatGuesses, setSeatGuesses] = useState<Record<string, SeatGuess>>({});
   const [activeNotesPlayerId, setActiveNotesPlayerId] = useState<string | null>(null);
-  // Queued 4-second kill/honor toasts (two events in a row both show)
+  // Queued 4-second kill/honor toasts
   const [toastQueue, setToastQueue] = useState<ToastNotice[]>([]);
 
-  // "Last night" recap card state (shown automatically at Dawn; reopenable from header until next night ends)
+  // ONUW-style Peek Result card & 2-second crimson Kill Moment card
+  const [activePeekResult, setActivePeekResult] =
+    useState<PlayerKnowledgeEntry | null>(initialPeekResult);
+  const [activeKillMoment, setActiveKillMoment] =
+    useState<KillMomentNotice | null>(initialKillMoment);
+
+  // "Last night" recap card state (filtered to kills, saves, honor, revealed Houses & private intel only!)
   const [recapDismissedRound, setRecapDismissedRound] = useState<number | null>(null);
   const [recapModalOpen, setRecapModalOpen] = useState(false);
 
@@ -250,7 +293,10 @@ export function GameTable({
     const targetRound = isDawnNow ? view.roundNumber : view.roundNumber - 1;
     if (targetRound <= 0) return { round: 0, events: [] };
     const events = view.log.filter(
-      (e) => e.round === targetRound && e.phase.startsWith('NIGHT_'),
+      (e) =>
+        e.round === targetRound &&
+        (e.phase.startsWith('NIGHT_') || e.phase === 'HOUSE_REVEAL' || e.phase === 'SCORING') &&
+        isDawnRecapLog(e),
     );
     return { round: targetRound, events };
   }, [view.log, view.phase, view.roundNumber]);
@@ -266,7 +312,7 @@ export function GameTable({
     view.phase !== 'GAME_OVER' &&
     (!isDawnRecapPhase || recapDismissedRound === lastCompletedNight.round);
 
-  // Clear private seat guesses automatically whenever a new round starts (or game ends)
+  // Clear private seat guesses automatically whenever a new round starts
   const prevRoundRef = useRef(view.roundNumber);
   useEffect(() => {
     if (view.roundNumber !== prevRoundRef.current) {
@@ -275,7 +321,36 @@ export function GameTable({
     }
   }, [view.roundNumber]);
 
-  // Queue kills and honor events (4 seconds each, shown sequentially)
+  // Detect newly resolved private peeks to pop the ONUW-style Peek Result card
+  const seenKnowledgeIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const list = view.self?.knowledge ?? [];
+    if (seenKnowledgeIdsRef.current === null) {
+      seenKnowledgeIdsRef.current = new Set(list.filter(isCompletedPeek).map((k) => k.id));
+      return;
+    }
+    let newest: PlayerKnowledgeEntry | null = null;
+    for (const k of list) {
+      if (isCompletedPeek(k) && !seenKnowledgeIdsRef.current.has(k.id)) {
+        seenKnowledgeIdsRef.current.add(k.id);
+        newest = k;
+      }
+    }
+    if (newest) {
+      setActivePeekResult(newest);
+    }
+  }, [view.self?.knowledge]);
+
+  // Clear peek/kill moments automatically if the player's own turn arrives on a new step
+  const myTurn = isPlayerActionNeeded(view);
+  useEffect(() => {
+    if (myTurn) {
+      setActivePeekResult(null);
+      setActiveKillMoment(null);
+    }
+  }, [myTurn, view.stepId]);
+
+  // Queue kills & honor toasts, and show the 2-second crimson Kill Moment card on live kills
   const seenLogIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (seenLogIdsRef.current === null) {
@@ -283,17 +358,33 @@ export function GameTable({
       return;
     }
     const incoming: ToastNotice[] = [];
+    let latestKill: KillMomentNotice | null = null;
     for (const entry of view.log) {
       if (!seenLogIdsRef.current.has(entry.id)) {
         seenLogIdsRef.current.add(entry.id);
         const notice = classifyToastEvent(entry);
         if (notice) incoming.push(notice);
+        if (isKillLog(entry)) {
+          latestKill = { id: entry.id, text: formatCompactLog(entry) };
+        }
       }
     }
     if (incoming.length > 0) {
       setToastQueue((prev) => [...prev, ...incoming]);
     }
+    if (latestKill) {
+      setActiveKillMoment(latestKill);
+    }
   }, [view.log]);
+
+  // Auto-dismiss Kill Moment card after 2 seconds (unless opened via demo fixture)
+  useEffect(() => {
+    if (!activeKillMoment || initialKillMoment?.id === activeKillMoment.id) return undefined;
+    const tid = window.setTimeout(() => {
+      setActiveKillMoment((cur) => (cur?.id === activeKillMoment.id ? null : cur));
+    }, 2_000);
+    return () => window.clearTimeout(tid);
+  }, [activeKillMoment, initialKillMoment]);
 
   const activeToast = toastQueue[0] ?? null;
   useEffect(() => {
@@ -376,16 +467,57 @@ export function GameTable({
   const isHost = playerId !== null && view.hostId === playerId;
   const self = view.self;
   const prompt = view.prompt;
-  const myTurn = isPlayerActionNeeded(view);
-  const phoneFocusMode = isPhone && myTurn;
 
-  // Your-turn alerts (background tab title flash, chime, phone vibration) & Screen Wake Lock
+  // Focus layout rules:
+  // - Phone (<768px): focus during your turn, Dawn, Game Over, or peek/kill moment.
+  //   During PHASE_BEAT, hold the previous phone focus mode so the layout NEVER flickers!
+  // - Tablet (768-1023px): focus during your turn, Dawn, Game Over, or peek moment (hides ring so cards never scroll!).
+  // - Small laptop (1024-1279px): focus during your turn EXCEPT target picking (where ring stays visible for clicking seats!).
+  // - Wide laptop (>=1280px): ring stays visible.
+  const isTargetPickPrompt =
+    prompt?.kind === 'PICK_TARGET' ||
+    prompt?.kind === 'PICK_TWO_TARGETS' ||
+    prompt?.kind === 'SPIRIT_MERCHANT_PEEK' ||
+    prompt?.kind === 'THIEF_STEAL';
+  const isDawnOrGameOver =
+    view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING' || view.phase === 'GAME_OVER';
+  const isPhaseBeat = prompt?.kind === 'PHASE_BEAT';
+
+  const lastPhoneFocusRef = useRef<boolean>(false);
+  let phoneFocusMode: boolean;
+  if (!isPhone) {
+    phoneFocusMode = false;
+  } else if (isDawnOrGameOver) {
+    phoneFocusMode = true;
+    lastPhoneFocusRef.current = true;
+  } else if (isPhaseBeat) {
+    phoneFocusMode = lastPhoneFocusRef.current;
+  } else {
+    phoneFocusMode =
+      myTurn ||
+      activePeekResult !== null ||
+      activeKillMoment !== null;
+    lastPhoneFocusRef.current = phoneFocusMode;
+  }
+
+  const tableFocusMode = isPhone
+    ? phoneFocusMode
+    : isTablet
+      ? myTurn || isDawnOrGameOver || activePeekResult !== null
+      : isSmallLaptop
+        ? (myTurn && !isTargetPickPrompt) || isDawnOrGameOver || activePeekResult !== null
+        : false;
+
+  // Your-turn alerts & Screen Wake Lock
   useTurnAlerts(myTurn && view.phase !== 'GAME_OVER', view.stepId);
   useWakeLock(view.phase !== 'GAME_OVER');
   const activeCat = phaseToCategory(view.phase);
   const phaseStyle = activeCat ? CATEGORY_STYLES[activeCat] : null;
   const totalSeconds = getStepDurationSeconds(view);
-  const statusLineText = useMemo(() => buildStatusLineText(view), [view]);
+  const statusLineText = useMemo(
+    () => buildStatusLineText(view, isPhone),
+    [view, isPhone],
+  );
 
   let activeActorId: string | null = null;
   let highlightedTargetIds: string[] = [];
@@ -401,10 +533,12 @@ export function GameTable({
     } else if (prompt.kind === 'REACT_TO_KILL') {
       activeActorId = prompt.attackerId;
       if (playerId) highlightedTargetIds = [playerId];
-    } else if (prompt.kind === 'PICK_TARGET') {
-      activeActorId = playerId;
-      selectableTargetIds = prompt.validTargetIds;
-    } else if (prompt.kind === 'PICK_TWO_TARGETS') {
+    } else if (
+      prompt.kind === 'PICK_TARGET' ||
+      prompt.kind === 'PICK_TWO_TARGETS' ||
+      prompt.kind === 'SPIRIT_MERCHANT_PEEK' ||
+      prompt.kind === 'THIEF_STEAL'
+    ) {
       activeActorId = playerId;
       selectableTargetIds = prompt.validTargetIds;
     }
@@ -413,12 +547,19 @@ export function GameTable({
   const handleSeatClick = (targetId: string) => {
     if (!playerId || !prompt || actionPending || !connected) return;
     if (prompt.kind === 'PICK_TARGET' && prompt.validTargetIds.includes(targetId)) {
-      soundManager.play('card-play');
-      onAction({
-        type: 'SELECT_TARGET',
-        playerId,
-        targetId,
-        stepId: view.stepId,
+      setSelectedTargets((prev) => {
+        if (prev[0] === targetId) {
+          // Second click on same seat confirms!
+          soundManager.play('card-play');
+          onAction({
+            type: 'SELECT_TARGET',
+            playerId,
+            targetId,
+            stepId: view.stepId,
+          });
+          return prev;
+        }
+        return [targetId];
       });
     } else if (
       prompt.kind === 'PICK_TWO_TARGETS' &&
@@ -429,6 +570,11 @@ export function GameTable({
         if (prev.length >= 2) return [prev[1]!, targetId];
         return [...prev, targetId];
       });
+    } else if (
+      (prompt.kind === 'SPIRIT_MERCHANT_PEEK' || prompt.kind === 'THIEF_STEAL') &&
+      prompt.validTargetIds.includes(targetId)
+    ) {
+      setSelectedTargets([targetId]);
     }
   };
 
@@ -449,11 +595,8 @@ export function GameTable({
     <div
       data-testid="game-screen"
       data-phone-focus={phoneFocusMode ? 'true' : 'false'}
-      className={`safe-shell relative flex flex-col ${
-        phoneFocusMode
-          ? 'h-[100dvh] overflow-hidden'
-          : 'min-h-[100dvh] md:h-[100dvh] md:overflow-hidden'
-      }`}
+      data-table-focus={tableFocusMode ? 'true' : 'false'}
+      className="safe-shell relative flex h-[100dvh] flex-col overflow-hidden"
     >
       <TableBackground mood={isDawnPhase(view.phase) ? 'dawn' : 'night'} />
 
@@ -467,7 +610,7 @@ export function GameTable({
         />
       )}
 
-      {/* Top HUD Bar — single row on phones (< md) with Intel badge + "⋯" overflow menu */}
+      {/* Top HUD Bar — single row on phones with concise phase name + Intel badge + "⋯" menu */}
       <header
         data-testid="game-header"
         className={`safe-top relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors md:px-3 md:py-2 ${
@@ -477,10 +620,11 @@ export function GameTable({
         }`}
       >
         <div className="flex min-w-0 items-center gap-1.5 md:gap-2">
-          <span className="shrink-0 rounded border border-gold-seal/45 bg-night-slate/90 px-1.5 py-0.5 font-mono text-[0.7rem] font-bold tracking-widest text-gold-bright md:px-2 md:text-xs">
+          <span className="shrink-0 rounded border border-gold-seal/45 bg-night-slate/90 px-1.5 py-0.5 font-mono text-[0.7rem] font-extrabold tracking-widest text-gold-bright md:px-2 md:text-xs">
             {view.roomCode}
           </span>
           <span
+            data-testid="header-phase-pill"
             className={`inline-flex min-w-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[0.7rem] font-bold md:gap-1.5 md:text-xs ${
               phaseStyle
                 ? phaseStyle.badge
@@ -488,12 +632,14 @@ export function GameTable({
             }`}
           >
             {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5 shrink-0" />}
-            <span className="truncate">
+            <span className="truncate md:hidden">
+              {shortPhaseTitle(view.phase)}
+            </span>
+            <span className="hidden truncate md:inline">
               R{view.roundNumber} · {phaseTitle(view.phase)}
             </span>
           </span>
 
-          {/* "Last night" reopen button next to phase name (md+ directly in header) */}
           {canReopenNightRecap && (
             <button
               type="button"
@@ -535,9 +681,9 @@ export function GameTable({
               data-testid="mobile-intel-btn"
               aria-label={`Private Intel (${self?.knowledge.length ?? 0})`}
               onClick={() => openDrawer('intel')}
-              className="btn-tab btn-tab-gold relative flex h-9 min-w-[40px] items-center justify-center gap-1 px-2 text-xs"
+              className="btn-tab btn-tab-gold relative flex h-8 min-w-[38px] items-center justify-center gap-1 px-2 text-xs"
             >
-              <IntelEyeIcon className="h-4 w-4" />
+              <IntelEyeIcon className="h-3.5 w-3.5" />
               <span className="font-mono text-[0.68rem] font-extrabold">
                 {self?.knowledge.length ?? 0}
               </span>
@@ -549,7 +695,7 @@ export function GameTable({
               aria-label="More options"
               aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen((o) => !o)}
-              className="btn-tab flex h-9 w-9 items-center justify-center text-base font-bold"
+              className="btn-tab flex h-8 w-8 items-center justify-center text-base font-bold"
             >
               ⋯
             </button>
@@ -696,13 +842,13 @@ export function GameTable({
         </div>
       </header>
 
-      {/* One-line Status Line directly under header; in phone focus mode also shows House + Honor chips */}
+      {/* Identical one-row Status Line in every state; on phones ALWAYS carries your House & Honor chips */}
       <div
         data-testid="status-line"
         className="relative z-20 flex shrink-0 items-center justify-between gap-1.5 border-b border-night-rim/40 bg-night-deep/80 px-2.5 py-1 text-[0.7rem] text-moon-muted backdrop-blur-sm md:px-3"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {view.submissionProgress && !phoneFocusMode && (
+          {view.submissionProgress && !isPhone && (
             <span
               data-testid="submission-progress"
               className="shrink-0 rounded border border-night-rim/65 bg-night-indigo/90 px-1.5 py-0.5 text-[0.65rem] font-bold text-gold-bright"
@@ -715,46 +861,44 @@ export function GameTable({
           </span>
         </div>
 
-        {phoneFocusMode && self && (
+        {/* Phone always-present House + Honor chips (so hand tray never duplicates them!) */}
+        {isPhone && self && (
           <div
             data-testid="focus-status-chips"
             className="flex shrink-0 items-center gap-1"
           >
-            <span
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.play('house-flip');
+                setOwnHouseHidden((h) => !h);
+              }}
               className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.62rem] font-bold ${
                 self.houseInspectionLocked && !self.seenHouseCard
                   ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
-                  : self.seenHouseCard
-                    ? houseBadgeClass(self.seenHouseCard)
-                    : 'border-night-rim bg-night-slate text-moon-muted'
+                  : ownHouseHidden || !self.seenHouseCard
+                    ? 'border-night-rim bg-night-slate text-moon-muted'
+                    : houseBadgeClass(self.seenHouseCard)
               }`}
             >
-              {self.seenHouseCard && !self.houseInspectionLocked && (
+              {self.seenHouseCard && !ownHouseHidden && !self.houseInspectionLocked && (
                 <HouseIcon house={self.seenHouseCard.house} className="h-2.5 w-2.5" />
               )}
               <span>
                 {self.houseInspectionLocked && !self.seenHouseCard
                   ? 'Covered'
-                  : self.seenHouseCard
-                    ? formatHouse(self.seenHouseCard)
-                    : '—'}
+                  : ownHouseHidden
+                    ? 'Hidden'
+                    : self.seenHouseCard
+                      ? formatHouse(self.seenHouseCard)
+                      : '—'}
               </span>
-            </span>
+            </button>
             <span className="inline-flex items-center gap-0.5 rounded border border-gold-seal/50 bg-night-indigo/90 px-1.5 py-0.5 text-[0.62rem] font-bold text-gold-bright">
               <ShurikenTokenIcon className="h-2.5 w-2.5" />
               {self.totalHonor} pts
             </span>
           </div>
-        )}
-
-        {canReopenNightRecap && !phoneFocusMode && (
-          <button
-            type="button"
-            onClick={handleReopenLastNight}
-            className="shrink-0 rounded border border-gold-seal/55 bg-night-slate/85 px-2 py-0.5 text-[0.64rem] font-bold text-gold-bright md:hidden"
-          >
-            Last night
-          </button>
         )}
       </div>
 
@@ -773,20 +917,15 @@ export function GameTable({
         </div>
       )}
 
-      {/* Queued 4-second Kill / Honor Toast positioned under header so it never covers the prompt */}
       <EventToast toast={activeToast} />
 
-      {/* Main Responsive Table + Side Panel (Laptop >=1024px & Tablet Landscape only) */}
-      <div
-        className={`relative z-10 flex min-h-0 flex-1 ${
-          phoneFocusMode ? 'overflow-hidden' : 'md:overflow-hidden'
-        }`}
-      >
+      {/* Main Responsive Table + Side Panel */}
+      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         <SeatTable
           players={view.players}
           selfId={playerId}
           hostId={view.hostId}
-          isMyTurn={myTurn}
+          focusMode={tableFocusMode}
           activeActorId={activeActorId}
           highlightedTargetIds={highlightedTargetIds}
           selectableTargetIds={selectableTargetIds}
@@ -808,6 +947,10 @@ export function GameTable({
               onDismissNightRecap={() =>
                 setRecapDismissedRound(lastCompletedNight.round)
               }
+              activePeekResult={activePeekResult}
+              onDismissPeekResult={() => setActivePeekResult(null)}
+              activeKillMoment={activeKillMoment}
+              onDismissKillMoment={() => setActiveKillMoment(null)}
               onToggleTarget={handleSeatClick}
               onAction={onAction}
               onExplainCard={setExplainCard}
@@ -825,101 +968,154 @@ export function GameTable({
         )}
       </div>
 
-      {/* Recent-Events Strip: 1-line 28px bar in phone focus mode, 3 lines on phone waiting, 2 lines on tablet portrait, NEVER on laptop */}
+      {/* Recent-Events Strip: always 1-line (28px) on phones, 2 lines on tablet portrait (1-line in focus), never on laptop */}
       {!showSidePanel && (
         <MobileRecentEventsStrip
           log={view.log}
-          maxItems={isTabletPortrait ? 2 : 3}
-          compactSingleLine={phoneFocusMode}
+          maxItems={isTabletPortrait ? 2 : 1}
+          compactSingleLine={isPhone || tableFocusMode}
           onOpenFullLog={() => openDrawer('events')}
         />
       )}
 
-      {/* Sticky Bottom Hand Tray (hidden in phone focus mode — House & pts shown in status line) */}
+      {/* Bottom Hand Tray:
+          - Phones in focus mode: hidden
+          - Phones in waiting mode: compact 64px card thumbnail bar (House & points stay in status line)
+          - Laptop/Tablet (md+): House, points & cards grouped on the left; 56px tall when hand is empty */}
       {!phoneFocusMode && (
         <footer
           data-testid="bottom-hand-tray"
-          className="safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/90 px-3 pt-2 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md"
+          className={`safe-bottom relative z-30 shrink-0 border-t border-night-rim/55 bg-night-indigo/92 px-3 shadow-[0_-8px_22px_rgba(6,11,20,0.45)] backdrop-blur-md ${
+            isPhone
+              ? 'flex h-[64px] items-center'
+              : self && self.hand.length === 0
+                ? 'flex h-[56px] items-center py-1'
+                : 'py-2'
+          }`}
         >
-        {self ? (
-          <div className="mx-auto flex max-w-5xl items-center justify-between gap-2.5 sm:gap-3">
-            {/* Secret House + Private Honor Shurikens */}
-            <div className="flex shrink-0 flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  soundManager.play('house-flip');
-                  setOwnHouseHidden((h) => !h);
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs font-bold shadow-sm transition sm:px-2.5 ${
-                  self.houseInspectionLocked && !self.seenHouseCard
-                    ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
-                    : ownHouseHidden || !self.seenHouseCard
-                      ? 'border-night-rim bg-night-slate text-moon-muted'
-                      : houseBadgeClass(self.seenHouseCard)
-                }`}
+          {self ? (
+            isPhone ? (
+              /* Compact 64px phone hand tray: full-width small card thumbnails with full readable names */
+              <div
+                data-testid="hand-card-tray"
+                className="flex w-full items-center justify-center gap-2 overflow-hidden"
               >
-                {self.seenHouseCard && !ownHouseHidden && (
-                  <HouseIcon house={self.seenHouseCard.house} className="h-3.5 w-3.5" />
+                {self.hand.length === 0 ? (
+                  <span className="text-xs text-moon-dim">No cards in hand</span>
+                ) : (
+                  self.hand.map((card) => {
+                    const st = CATEGORY_STYLES[card.category];
+                    const artBase = getCardArtBase(card.kind);
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        data-card-kind={card.kind}
+                        onClick={() => setExplainCard(card)}
+                        className={`flex h-[50px] min-w-0 flex-1 max-w-[180px] items-center gap-2 overflow-hidden rounded-xl border-2 bg-night-slate/92 px-1.5 text-left transition active:scale-[0.98] ${st.border}`}
+                      >
+                        <div className="relative h-[40px] w-[29px] shrink-0 overflow-hidden rounded-md bg-night-deep">
+                          <img
+                            src={`${artBase}-320.webp`}
+                            alt=""
+                            className="h-full w-full scale-[1.15] origin-top-left object-cover object-top"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 leading-tight">
+                          <div
+                            data-testid="card-name"
+                            className="break-words text-[13px] font-bold leading-tight text-moon-cream"
+                          >
+                            {card.name}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-moon-dim">
+                            <CategoryIcon category={card.category} className="h-2.5 w-2.5 shrink-0" />
+                            <span>
+                              {st.shortLabel}
+                              {card.initiative !== null ? ` #${card.initiative}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
-                <span>
-                  {self.houseInspectionLocked && !self.seenHouseCard
-                    ? 'House: Covered'
-                    : ownHouseHidden
-                      ? 'House: Hidden'
-                      : self.seenHouseCard
-                        ? formatHouse(self.seenHouseCard)
-                        : 'House: —'}
-                </span>
-              </button>
+              </div>
+            ) : (
+              /* Laptop / Tablet bottom bar: House, points & cards grouped cleanly on the LEFT */
+              <div className="flex w-full items-center justify-start gap-4">
+                <div className="flex shrink-0 items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.play('house-flip');
+                      setOwnHouseHidden((h) => !h);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs font-bold shadow-sm transition ${
+                      self.houseInspectionLocked && !self.seenHouseCard
+                        ? 'border-seal-crimson/70 bg-seal-crimson/30 text-moon-cream'
+                        : ownHouseHidden || !self.seenHouseCard
+                          ? 'border-night-rim bg-night-slate text-moon-muted'
+                          : houseBadgeClass(self.seenHouseCard)
+                    }`}
+                  >
+                    {self.seenHouseCard && !ownHouseHidden && (
+                      <HouseIcon house={self.seenHouseCard.house} className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {self.houseInspectionLocked && !self.seenHouseCard
+                        ? 'House: Covered'
+                        : ownHouseHidden
+                          ? 'House: Hidden'
+                          : self.seenHouseCard
+                            ? formatHouse(self.seenHouseCard)
+                            : 'House: —'}
+                    </span>
+                  </button>
 
-              <motion.div
-                key={self.totalHonor}
-                initial={{ scale: 1.2 }}
-                animate={{ scale: 1 }}
-                transition={{ duration: 0.25 }}
-                className="inline-flex items-center gap-1.5 text-[0.72rem] text-gold-bright"
-              >
-                <ShurikenTokenIcon className="h-4 w-4" />
-                <span className="font-bold">{self.totalHonor} pts</span>
-                {self.tokens.length > 0 && (
-                  <span className="text-moon-dim">
-                    ({self.tokens.join('+')})
-                  </span>
-                )}
-              </motion.div>
-            </div>
+                  <motion.div
+                    key={self.totalHonor}
+                    initial={{ scale: 1.2 }}
+                    animate={{ scale: 1 }}
+                    transition={{ duration: 0.25 }}
+                    className="inline-flex items-center gap-1.5 text-xs text-gold-bright"
+                  >
+                    <ShurikenTokenIcon className="h-4 w-4" />
+                    <span className="font-bold">{self.totalHonor} pts</span>
+                    {self.tokens.length > 0 && (
+                      <span className="text-moon-dim">
+                        ({self.tokens.join('+')})
+                      </span>
+                    )}
+                  </motion.div>
+                </div>
 
-            {/* Hand cards (>= 5.5rem on 360px phones; horizontal scroll with edge fade instead of shrinking) */}
-            <div
-              data-testid="hand-card-tray"
-              className={`flex min-w-0 items-center gap-2 overflow-x-auto px-2 py-0.5 ${
-                self.hand.length > 1 ? 'hand-scroll-fade' : ''
-              }`}
-            >
-              {self.hand.length === 0 ? (
-                <span className="text-xs text-moon-dim">
-                  No cards in hand
-                </span>
-              ) : (
-                self.hand.map((card) => (
-                  <NinjaCardFrame
-                    key={card.id}
-                    card={card}
-                    size="sm"
-                    showReadHint
-                    onClick={() => setExplainCard(card)}
-                    onExplain={setExplainCard}
-                  />
-                ))
-              )}
+                <div
+                  data-testid="hand-card-tray"
+                  className="flex min-w-0 items-center gap-2.5 px-1 py-0.5"
+                >
+                  {self.hand.length === 0 ? (
+                    <span className="text-xs text-moon-dim">No cards in hand</span>
+                  ) : (
+                    self.hand.map((card) => (
+                      <NinjaCardFrame
+                        key={card.id}
+                        card={card}
+                        size="sm"
+                        enableHoverZoom
+                        onClick={() => setExplainCard(card)}
+                        onExplain={setExplainCard}
+                      />
+                    ))
+                  )}
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="w-full text-center text-xs text-moon-muted">
+              Spectator Mode · Public table view only
             </div>
-          </div>
-        ) : (
-          <div className="text-center text-xs text-moon-muted">
-            Spectator Mode · Public table view only
-          </div>
-        )}
+          )}
         </footer>
       )}
 

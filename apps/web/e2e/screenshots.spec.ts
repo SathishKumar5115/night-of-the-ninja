@@ -99,7 +99,13 @@ for (const vp of VIEWPORTS) {
         if (screen.id === 'lobby') {
           await expect(page.getByTestId('room-settings-panel')).toBeVisible();
           await expect(page.getByTestId('setting-winning-honor')).toHaveText('10');
-          // Verify zero default browser number inputs remain
+          // Verify room code is rendered in plain monospace, not brush font
+          const roomCodeClasses = await page
+            .getByTestId('lobby-room-code')
+            .getAttribute('class');
+          expect(roomCodeClasses).toContain('font-mono');
+          // Expand collapsible Room Settings to verify zero default browser number inputs remain
+          await page.getByTestId('toggle-room-settings-btn').click();
           await expect(page.locator('input[type="number"]')).toHaveCount(0);
           await expect(
             page.getByRole('button', { name: 'Increase House View seconds' }),
@@ -137,25 +143,33 @@ for (const vp of VIEWPORTS) {
             vp.isMobile &&
             (await page.getByTestId('game-screen').getAttribute('data-phone-focus')) ===
               'true';
+          const tableFocus =
+            (await page.getByTestId('game-screen').getAttribute('data-table-focus')) ===
+            'true';
 
-          // "What do I do?" button must be completely removed everywhere
+          // "What do I do?" button and "Click to read" pill must be completely removed everywhere
           await expect(page.getByTestId('what-do-i-do-btn')).toHaveCount(0);
+          await expect(page.getByTestId('card-hover-read-hint')).toHaveCount(0);
 
           if (vp.isMobile) {
             if (phoneFocus) {
               await expect(page.getByTestId('phone-seat-grid')).toHaveCount(0);
               await expect(page.getByTestId('bottom-hand-tray')).toHaveCount(0);
-              await expect(page.getByTestId('focus-status-chips')).toBeVisible();
             } else {
               await expect(page.getByTestId('phone-seat-grid')).toBeVisible();
               await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
             }
-            await expect(page.getByTestId('desktop-seat-ring')).toBeHidden();
+            await expect(page.getByTestId('focus-status-chips')).toBeVisible();
+            await expect(page.getByTestId('desktop-seat-ring')).toHaveCount(0);
             await expect(page.getByTestId('mobile-header-menu-btn')).toBeVisible();
             await expect(page.getByTestId('mobile-intel-btn')).toBeVisible();
           } else {
-            await expect(page.getByTestId('desktop-seat-ring')).toBeVisible();
-            await expect(page.getByTestId('phone-seat-grid')).toBeHidden();
+            if (tableFocus) {
+              await expect(page.getByTestId('desktop-seat-ring')).toHaveCount(0);
+            } else {
+              await expect(page.getByTestId('desktop-seat-ring')).toBeVisible();
+            }
+            await expect(page.getByTestId('phone-seat-grid')).toHaveCount(0);
             await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
           }
           if (expectsSidePanel) {
@@ -173,20 +187,15 @@ for (const vp of VIEWPORTS) {
           await expect(page.getByTestId('dismiss-recap-btn')).toBeVisible();
         }
 
-        if (screen.id === 'house-view' || screen.id === 'draft' || screen.id === 'table-4p') {
-          if (vp.isMobile) {
-            // On phones, Waiting on appears once in status-line, never duplicated inside prompt
-            await expect(page.getByTestId('waiting-on-names')).toHaveCount(0);
-          } else {
-            await expect(page.getByTestId('waiting-on-names')).toBeVisible();
-          }
-        }
-        if (screen.id === 'night-declare' || screen.id === 'night-react' || screen.id === 'table-11p') {
-          await expect(page.getByTestId('waiting-on-names')).toHaveCount(0);
-        }
+        // Waiting-on names stay strictly in the status line, never duplicated inside the prompt
+        await expect(page.getByTestId('waiting-on-names')).toHaveCount(0);
 
         if (screen.id === 'game-over') {
-          await expect(page.getByText('R4 · Match Complete')).toBeVisible();
+          if (vp.isMobile) {
+            await expect(page.getByTestId('header-phase-pill')).toContainText('Game Over');
+          } else {
+            await expect(page.getByText('R4 · Match Complete')).toBeVisible();
+          }
           await expect(page.getByText('R0 · Match Complete')).toHaveCount(0);
         }
 
@@ -198,17 +207,15 @@ for (const vp of VIEWPORTS) {
           await expect(page.getByTestId('your-turn-badge')).toBeVisible();
         }
 
-        if (screen.id === 'house-reveal' || (screen.id === 'night-react' && !vp.isMobile)) {
-          const seatContainer = vp.isMobile
-            ? page.getByTestId('phone-seat-grid')
-            : page.getByTestId('desktop-seat-ring');
+        if (vp.width >= 1280 && (screen.id === 'house-reveal' || screen.id === 'night-react')) {
+          const seatContainer = page.getByTestId('desktop-seat-ring');
           await expect(seatContainer.getByTestId('standee-alive').first()).toBeVisible();
           await expect(seatContainer.getByTestId('standee-dead').first()).toBeVisible();
         }
 
         // Verify 4, 7, and 11 player desktop seats stay inside seat-table-container (never overlapping recent events column or centre panel)
         if (
-          !vp.isMobile &&
+          vp.width >= 1280 &&
           (screen.id === 'table-4p' || screen.id === 'draft' || screen.id === 'table-11p')
         ) {
           const tableBox = await page.getByTestId('seat-table-container').boundingBox();
@@ -235,14 +242,12 @@ for (const vp of VIEWPORTS) {
         }
 
         // Verify seat notes render ONLY when present, show private intel + swap marker, and support private guess tags
-        if (screen.id === 'night-declare') {
-          if (!vp.isMobile) {
-            await expect(page.getByTestId('desktop-seat-notes-1')).toBeVisible();
-            await expect(page.getByTestId('desktop-seat-notes-1')).toContainText('Crane #1');
-            await expect(page.getByTestId('desktop-seat-notes-4')).toContainText('before swap');
-            // Seat without private intel or guess takes zero notes space
-            await expect(page.getByTestId('desktop-seat-notes-3')).toHaveCount(0);
-          }
+        if (screen.id === 'night-declare' && vp.width >= 1280) {
+          await expect(page.getByTestId('desktop-seat-notes-1')).toBeVisible();
+          await expect(page.getByTestId('desktop-seat-notes-1')).toContainText('Crane #1');
+          await expect(page.getByTestId('desktop-seat-notes-4')).toContainText('before swap');
+          // Seat without private intel or guess takes zero notes space
+          await expect(page.getByTestId('desktop-seat-notes-3')).toHaveCount(0);
         }
 
         // Verify 5:7 aspect ratio & WebP srcset on visible cards
@@ -266,7 +271,7 @@ for (const vp of VIEWPORTS) {
         });
 
         // Interactive check: open seat notes modal, set a private guess tag, and verify it shows
-        if (screen.id === 'night-declare' && !vp.isMobile) {
+        if (screen.id === 'night-declare' && vp.width >= 1280) {
           await page.getByTestId('desktop-seat-notes-btn-3').click();
           await expect(page.getByTestId('seat-notes-modal')).toBeVisible();
           await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Lotus?' }).click();
@@ -444,7 +449,9 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await page.waitForTimeout(400);
     await expect(page.locator('[data-card-face="down"]')).toBeVisible();
     await expect(page.getByTestId('house-back-pill')).toHaveText('Tap to reveal');
-    await expect(page.getByText('Secret House', { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator('[data-card-face="down"]').getByText('Secret House'),
+    ).toHaveCount(0);
     await checkArtCoverage('house-face-down');
   });
 
@@ -506,11 +513,13 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     await expect(info).toContainText('Select a card to read it');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
-    // Hand tray (night-waiting): clicking any card opens its explain sheet
+    // Hand tray (night-waiting): no "Click to read" pill, hover zoom appears after 300ms, clicking opens explain sheet
     await page.goto('/?demo=night-waiting', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
+    await expect(page.getByTestId('card-hover-read-hint')).toHaveCount(0);
     const handCard = page.locator('[data-testid="hand-card-tray"] [data-card-kind]').first();
-    await expect(handCard.getByTestId('card-hover-read-hint')).toHaveText('Click to read');
+    await handCard.hover();
+    await expect(page.getByTestId('desktop-card-hover-preview')).toBeVisible({ timeout: 1_500 });
     await handCard.click();
     await expect(page.getByTestId('card-explain-modal')).toBeVisible();
   });
@@ -543,110 +552,129 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
   });
 });
 
-test.describe('Part 1 & 2: Phone Focus Mode (No Scroll Boxes), Select-to-Confirm, & Laptop Sticky Footer', () => {
+test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard, Tablet & Laptop Ring', () => {
   const PHONE_VIEWPORTS = [
-    { width: 360, height: 640 },
+    { width: 360, height: 560 },
     { width: 360, height: 740 },
     { width: 390, height: 844 },
-    { width: 412, height: 915 },
-    { width: 500, height: 760 },
+    { width: 412, height: 780 },
+    { width: 540, height: 900 },
   ] as const;
 
-  const PHONE_FOCUS_DEMOS = [
-    { id: 'house-view', players: 7, hasTargets: false },
-    { id: 'table-4p', players: 4, hasTargets: false },
-    { id: 'draft', players: 7, hasTargets: false },
-    { id: 'night-declare', players: 7, hasTargets: false },
-    { id: 'night-react', players: 7, hasTargets: false },
-    { id: 'table-11p', players: 11, hasTargets: false },
-    { id: 'pick-target', players: 11, hasTargets: true },
-    { id: 'grave-digger', players: 7, hasTargets: false },
+  const ALL_PHONE_STATES = [
+    { id: 'house-view', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'table-4p', players: 4, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'draft', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'night-declare', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'no-matching-card', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'table-11p', players: 11, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'pick-target', players: 11, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'night-react', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'grave-digger', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
+    { id: 'phase-beat', players: 7, focus: false, primaryTestId: null },
+    { id: 'night-waiting', players: 7, focus: false, primaryTestId: null },
+    { id: 'night-waiting-11p', players: 11, focus: false, primaryTestId: null },
+    { id: 'house-reveal', players: 7, focus: true, primaryTestId: 'dismiss-recap-btn' },
+    { id: 'game-over', players: 7, focus: true, primaryTestId: 'prompt-primary-btn' },
   ] as const;
 
-  const LAPTOP_CHECKS = [
-    { width: 1280, height: 720 },
-    { width: 1366, height: 768 },
-    { width: 1920, height: 1080 },
+  const DESKTOP_VIEWPORTS = [
+    { width: 768, height: 1024, expectsRingOnFocus: false },
+    { width: 1024, height: 768, expectsRingOnFocus: false },
+    { width: 1280, height: 720, expectsRingOnFocus: true },
+    { width: 1366, height: 768, expectsRingOnFocus: true },
+    { width: 1536, height: 720, expectsRingOnFocus: true },
+    { width: 1920, height: 1080, expectsRingOnFocus: true },
   ] as const;
 
-  const LAPTOP_PLAYER_SCREENS = [
+  const DESKTOP_PLAYER_SCREENS = [
     { id: 'table-4p', players: 4, mainTestId: 'prompt-primary-btn' },
     { id: 'draft', players: 7, mainTestId: 'prompt-primary-btn' },
     { id: 'table-11p', players: 11, mainTestId: 'prompt-primary-btn' },
   ] as const;
 
   for (const vp of PHONE_VIEWPORTS) {
-    for (const sc of PHONE_FOCUS_DEMOS) {
-      test(`phone focus ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): zero inner scrollbars, all cards/names & button in viewport`, async ({
-        page,
-      }) => {
-        await page.setViewportSize({ width: vp.width, height: vp.height });
+    test(`phone ${vp.width}x${vp.height}: all 14 states have zero page scroll, zero inner scroll, readable cards & visible buttons`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+
+      for (const sc of ALL_PHONE_STATES) {
         await page.goto(`/?demo=${sc.id}`, { waitUntil: 'networkidle' });
         await page.evaluate(() => document.fonts.ready);
-        await page.waitForTimeout(320);
+        await page.waitForTimeout(260);
 
-        // No "What do I do?" button
-        await expect(page.getByTestId('what-do-i-do-btn')).toHaveCount(0);
+        // 1. ZERO page scroll (including during phase beats & Dawn!)
+        const pageOverflow = await page.evaluate(() => {
+          const se = document.scrollingElement ?? document.documentElement;
+          return {
+            scrollH: se.scrollHeight,
+            innerH: window.innerHeight,
+            scrollW: se.scrollWidth,
+            innerW: window.innerWidth,
+          };
+        });
+        expect(
+          pageOverflow.scrollH,
+          `${sc.id} at ${vp.width}x${vp.height} page vertical scroll (${pageOverflow.scrollH} > ${pageOverflow.innerH})`,
+        ).toBeLessThanOrEqual(pageOverflow.innerH + 1);
+        expect(
+          pageOverflow.scrollW,
+          `${sc.id} at ${vp.width}x${vp.height} page horizontal scroll`,
+        ).toBeLessThanOrEqual(pageOverflow.innerW + 2);
 
-        // Focus mode hides seat grid & hand tray; target-picking shows compact target grid inside prompt
-        await expect(page.getByTestId('phone-seat-grid')).toHaveCount(0);
-        await expect(page.getByTestId('bottom-hand-tray')).toHaveCount(0);
-        await expect(page.getByTestId('focus-status-chips')).toBeVisible();
-        await expect(page.getByTestId('mobile-latest-event')).toHaveAttribute(
-          'data-compact-focus',
-          'true',
-        );
-        if (sc.hasTargets) {
-          await expect(page.getByTestId('focus-target-grid')).toBeVisible();
-          expect(
-            await page.locator('[data-testid^="target-chip-"]').count(),
-          ).toBe(sc.players);
-        }
-
-        // NO element inside the game screen may have its own vertical scrollbar
+        // 2. ZERO inner scroll boxes (vertical OR horizontal) inside game-screen
         const innerScrollBoxes = await page.evaluate(() => {
           const root = document.querySelector('[data-testid="game-screen"]');
           if (!root) return ['missing game-screen'];
           const offenders: string[] = [];
-          const all = [root, ...Array.from(root.querySelectorAll('*'))];
-          for (const el of all) {
-            const style = window.getComputedStyle(el);
-            const oy = style.overflowY;
-            if (oy === 'auto' || oy === 'scroll') {
-              if (el.scrollHeight > el.clientHeight + 1) {
-                offenders.push(
-                  `${el.tagName}.${el.getAttribute('data-testid') ?? el.className.toString().slice(0, 30)} (${el.scrollHeight}>${el.clientHeight})`,
-                );
-              }
+          for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
+            const st = window.getComputedStyle(el);
+            const hasY = st.overflowY === 'auto' || st.overflowY === 'scroll';
+            const hasX = st.overflowX === 'auto' || st.overflowX === 'scroll';
+            if (hasY && el.scrollHeight > el.clientHeight + 1) {
+              offenders.push(`Y:${el.tagName}.${el.getAttribute('data-testid') ?? ''} (${el.scrollHeight}>${el.clientHeight})`);
+            }
+            if (hasX && el.scrollWidth > el.clientWidth + 1) {
+              offenders.push(`X:${el.tagName}.${el.getAttribute('data-testid') ?? ''} (${el.scrollWidth}>${el.clientWidth})`);
             }
           }
           return offenders;
         });
-        expect(innerScrollBoxes).toEqual([]);
+        expect(innerScrollBoxes, `${sc.id} at ${vp.width}x${vp.height}`).toEqual([]);
 
-        // Every offered Ninja card and its full name are inside the viewport with zero truncation
+        // 3. Card names inside viewport, never truncated, never covered by selected-card-info
         const cardIssues = await page.evaluate(
           ({ vw, vh }) => {
             const issues: string[] = [];
+            const infoRect = document
+              .querySelector('[data-testid="selected-card-info"]')
+              ?.getBoundingClientRect();
             const cards = Array.from(document.querySelectorAll('[data-card-kind]'));
             for (const c of cards) {
               const r = c.getBoundingClientRect();
               if (r.width <= 0 || r.height <= 0) continue;
               if (r.left < -1 || r.right > vw + 1 || r.top < -1 || r.bottom > vh + 1) {
-                issues.push(
-                  `card ${c.getAttribute('data-card-kind')} out of viewport (${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.right)},${Math.round(r.bottom)}) vs ${vw}x${vh}`,
-                );
+                issues.push(`card ${c.getAttribute('data-card-kind')} out of viewport`);
               }
               const nameEl = c.querySelector('[data-testid="card-name"]');
               if (nameEl) {
+                const nr = nameEl.getBoundingClientRect();
                 const text = nameEl.textContent?.trim() ?? '';
                 if (!text || text.includes('…')) {
-                  issues.push(`card ${c.getAttribute('data-card-kind')} bad name: "${text}"`);
+                  issues.push(`card ${c.getAttribute('data-card-kind')} bad name "${text}"`);
                 }
                 if (nameEl.scrollWidth > nameEl.clientWidth + 1) {
-                  issues.push(
-                    `card ${c.getAttribute('data-card-kind')} name overflow ${nameEl.scrollWidth}>${nameEl.clientWidth}`,
-                  );
+                  issues.push(`card ${c.getAttribute('data-card-kind')} name overflow`);
+                }
+                if (
+                  infoRect &&
+                  nr.bottom > infoRect.top + 1 &&
+                  nr.top < infoRect.bottom - 1 &&
+                  nr.right > infoRect.left + 1 &&
+                  nr.left < infoRect.right - 1
+                ) {
+                  issues.push(`card ${c.getAttribute('data-card-kind')} name covered by text panel`);
                 }
               }
             }
@@ -654,63 +682,121 @@ test.describe('Part 1 & 2: Phone Focus Mode (No Scroll Boxes), Select-to-Confirm
           },
           { vw: vp.width, vh: vp.height },
         );
-        expect(cardIssues).toEqual([]);
+        expect(cardIssues, `${sc.id} at ${vp.width}x${vp.height}`).toEqual([]);
 
-        // Main action button is fully inside viewport and not covered
-        const mainBtn = page.getByTestId('prompt-primary-btn');
-        await expect(mainBtn).toBeVisible();
-        const box = await mainBtn.boundingBox();
-        expect(box).not.toBeNull();
-        expect(box!.y).toBeGreaterThanOrEqual(0);
-        expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height + 1);
+        // 4. Primary button inside viewport & uncovered
+        if (sc.primaryTestId) {
+          const mainBtn = page.getByTestId(sc.primaryTestId);
+          await expect(mainBtn).toBeVisible();
+          const box = await mainBtn.boundingBox();
+          expect(box).not.toBeNull();
+          expect(box!.y).toBeGreaterThanOrEqual(0);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height + 1);
+          const hitOk = await mainBtn.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const topEl = document.elementFromPoint(
+              r.left + r.width / 2,
+              r.top + r.height / 2,
+            );
+            return Boolean(topEl && (topEl === el || el.contains(topEl)));
+          });
+          expect(hitOk, `${sc.id} primary button covered`).toBe(true);
+        }
+      }
+    });
 
-        const hitOk = await mainBtn.evaluate((el) => {
-          const r = el.getBoundingClientRect();
-          const cx = r.left + r.width / 2;
-          const cy = r.top + r.height / 2;
-          const topEl = document.elementFromPoint(cx, cy);
-          return Boolean(topEl && (topEl === el || el.contains(topEl)));
-        });
-        expect(hitOk).toBe(true);
-      });
-    }
-
-    // Non-turn phone layout (7p & 11p): zero inner scroll boxes; 11p drops standee pictures
-    test(`phone non-turn ${vp.width}x${vp.height} (11p night-waiting-11p): zero inner scroll boxes & drops standees for >8 players`, async ({
+    test(`phone ${vp.width}x${vp.height}: every seat and target chip shows full names for Healer, Bot 4, and Shinobi #5711`, async ({
       page,
     }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.goto('/?demo=night-waiting-11p', { waitUntil: 'networkidle' });
-      await page.waitForTimeout(300);
 
-      const grid = page.getByTestId('phone-seat-grid');
-      await expect(grid).toBeVisible();
-      await expect(grid).toHaveAttribute('data-compact', 'no-standee');
-      await expect(grid.locator('[data-testid^="standee-"]')).toHaveCount(0);
-      await expect(page.getByTestId('bottom-hand-tray')).toBeVisible();
+      // Waiting 11p seat chips
+      await page.goto('/?demo=names-check-11p', { waitUntil: 'networkidle' });
+      await page.waitForTimeout(250);
+      for (const [seatIdx, expectedName] of [
+        [0, 'Healer'],
+        [3, 'Bot 4'],
+        [5, 'Shinobi #5711'],
+      ] as const) {
+        const el = page.getByTestId(`phone-seat-name-${seatIdx}`);
+        await expect(el).toBeVisible();
+        await expect(el).toHaveText(expectedName);
+        const metrics = await el.evaluate((node) => ({
+          w: node.getBoundingClientRect().width,
+          sw: node.scrollWidth,
+          cw: node.clientWidth,
+          fs: parseFloat(window.getComputedStyle(node).fontSize),
+        }));
+        expect(metrics.w).toBeGreaterThan(40);
+        expect(metrics.sw).toBeLessThanOrEqual(metrics.cw + 1);
+        expect(metrics.fs).toBeGreaterThanOrEqual(13);
+      }
 
-      const innerScrollBoxes = await page.evaluate(() => {
-        const root = document.querySelector('[data-testid="game-screen"]');
-        if (!root) return ['missing game-screen'];
+      // Target-picking 11p chips: self shows "You" (never "Healer*"), Bot 4 & Shinobi #5711 show full names
+      await page.goto('/?demo=names-target-11p', { waitUntil: 'networkidle' });
+      await page.waitForTimeout(250);
+      await expect(page.getByTestId('target-chip-name-0')).toHaveText('You');
+      await expect(page.getByText('Healer*')).toHaveCount(0);
+      for (const [seatIdx, expectedName] of [
+        [3, 'Bot 4'],
+        [5, 'Shinobi #5711'],
+      ] as const) {
+        const el = page.getByTestId(`target-chip-name-${seatIdx}`);
+        await expect(el).toBeVisible();
+        await expect(el).toHaveText(expectedName);
+        const metrics = await el.evaluate((node) => ({
+          h: node.closest('button')!.getBoundingClientRect().height,
+          sw: node.scrollWidth,
+          cw: node.clientWidth,
+          fs: parseFloat(window.getComputedStyle(node).fontSize),
+        }));
+        expect(metrics.h).toBeGreaterThanOrEqual(48);
+        expect(metrics.sw).toBeLessThanOrEqual(metrics.cw + 1);
+        expect(metrics.fs).toBeGreaterThanOrEqual(13);
+      }
+    });
+  }
+
+  test('no .font-brush title renders raw digits (1/7 brush confusion guard)', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    for (const demo of [
+      'lobby',
+      'house-view',
+      'draft',
+      'night-declare',
+      'night-react',
+      'phase-beat',
+      'pick-target',
+      'grave-digger',
+      'peek-result',
+      'house-reveal',
+      'game-over',
+    ]) {
+      await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(200);
+      const rawBrushDigits = await page.evaluate(() => {
         const offenders: string[] = [];
-        for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
-          const oy = window.getComputedStyle(el).overflowY;
-          if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
-            offenders.push(`${el.tagName}.${el.getAttribute('data-testid') ?? ''}`);
+        const brushEls = Array.from(document.querySelectorAll('.font-brush'));
+        for (const el of brushEls) {
+          // Walk direct text nodes only (digits inside .font-sans or .font-mono child spans are intentional plain-font digits!)
+          for (const node of Array.from(el.childNodes)) {
+            if (node.nodeType === Node.TEXT_NODE && /[0-9]/.test(node.textContent ?? '')) {
+              offenders.push(`${el.tagName}: "${node.textContent?.trim()}"`);
+            }
           }
         }
         return offenders;
       });
-      expect(innerScrollBoxes).toEqual([]);
-    });
-  }
+      expect(rawBrushDigits, `demo=${demo} has raw brush digits`).toEqual([]);
+    }
+  });
 
-  test('select-then-confirm on card prompts shows full rules text and names the card on the action button', async ({
+  test('select-then-confirm, single-card pre-select, peek result card, and target action labels', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
 
-    // 1. Draft: single tap selects & shows rules text; tapping another card switches; X clears; button says "Keep Spy"
+    // 1. Draft: single tap selects & shows rules; tapping another switches; X clears; button says "Keep Spy"
     await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
@@ -718,70 +804,99 @@ test.describe('Part 1 & 2: Phone Focus Mode (No Scroll Boxes), Select-to-Confirm
     await expect(page.getByTestId('selected-card-info')).toContainText("Look at another player's HOUSE card.");
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Spy');
     await expect(page.getByTestId('prompt-primary-btn')).toBeEnabled();
-    // Tap another card to switch selection
     await page.locator('[data-testid="draft-card-row"] [data-card-kind="SHINOBI"]').click();
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Shinobi');
-    // Tap X (44x44px) to clear selection
-    const clearBtn = page.getByTestId('clear-card-selection-btn');
-    await clearBtn.click();
+    await page.getByTestId('clear-card-selection-btn').click();
     await expect(page.getByTestId('selected-card-info')).toContainText('Select a card to read it');
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
-    // 2. Night Declare: single tap selects & shows rules text; button says "Play Shapeshifter"
-    await page.goto('/?demo=night-declare', { waitUntil: 'networkidle' });
+    // 2. One playable card (table-11p has 1 Spy): pre-selected automatically so "Play Spy" shows next to "Pass"
+    await page.goto('/?demo=table-11p', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
-    await page.locator('[data-testid="declare-card-row"] [data-card-kind="SHAPESHIFTER"]').click();
-    await expect(page.getByTestId('selected-card-info')).toContainText('secretly swap them around');
-    await expect(page.getByTestId('prompt-confirm-card-btn')).toHaveText('Play Shapeshifter');
+    await expect(page.getByTestId('prompt-confirm-card-btn')).toHaveText('Play Spy');
+    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Pass');
 
-    // 3. Night React: single tap selects Martyr; button says "React with Martyr"
+    // 3. No matching card: shows dimmed hand cards + "You have no Spy card, so pass" + full-width Pass
+    await page.goto('/?demo=no-matching-card', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId('dimmed-hand-row')).toBeVisible();
+    await expect(page.getByText('You have no Spy card, so pass')).toBeVisible();
+
+    // 4. Night React: single tap selects Martyr -> "React with Martyr"
     await page.goto('/?demo=night-react', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await page.locator('[data-testid="react-card-row"] [data-card-kind="MARTYR"]').click();
-    await expect(page.getByTestId('selected-card-info')).toContainText('Gain an HONOR token.');
     await expect(page.getByTestId('prompt-confirm-card-btn')).toHaveText('React with Martyr');
 
-    // 4. Grave Digger: single tap selects Blind Assassin; buttons say "Play Blind Assassin" & "Keep Blind Assassin"
-    await page.goto('/?demo=grave-digger', { waitUntil: 'networkidle' });
+    // 5. Pick Target (Blind Assassin): card context shown, self is "You", button says "Kill Bot 4"
+    await page.goto('/?demo=names-target-11p', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
-    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
-    await page.locator('[data-testid="grave-digger-card-row"] [data-card-kind="BLIND_ASSASSIN"]').click();
-    await expect(page.getByTestId('selected-card-info')).toContainText('Choose a player and KILL them.');
-    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Play Blind Assassin');
-    await expect(page.getByTestId('prompt-keep-card-btn')).toHaveText('Keep Blind Assassin');
+    await expect(page.getByTestId('target-card-context')).toBeVisible();
+    await page.getByTestId('target-chip-3').click();
+    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Kill Bot 4');
 
-    // 5. Pick Target: single tap selects chip with gold outline & updates button
-    await page.goto('/?demo=pick-target', { waitUntil: 'networkidle' });
+    // 6. Peek result card: shows revealed House large with plain sentence and "Got it"
+    await page.goto('/?demo=peek-result', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
-    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
-    await page.getByTestId('target-chip-2').click();
-    await expect(page.getByTestId('target-chip-2')).toHaveAttribute('data-selected', 'true');
-    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Target Ren');
+    await expect(page.getByTestId('peek-result-card')).toBeVisible();
+    await expect(page.getByTestId('peek-result-card')).toContainText('Bot 4 is House Crane, rank 2.');
+    await page.getByTestId('dismiss-peek-btn').click();
+    await expect(page.getByTestId('peek-result-card')).toHaveCount(0);
   });
 
-  for (const vp of LAPTOP_CHECKS) {
-    for (const sc of LAPTOP_PLAYER_SCREENS) {
-      test(`laptop ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): zero seat overlap & main button visible and uncovered`, async ({
+  for (const vp of DESKTOP_VIEWPORTS) {
+    for (const sc of DESKTOP_PLAYER_SCREENS) {
+      test(`desktop/tablet ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): zero scroll, zero seat overlap & main button visible`, async ({
         page,
       }) => {
         await page.setViewportSize({ width: vp.width, height: vp.height });
         await page.goto(`/?demo=${sc.id}`, { waitUntil: 'networkidle' });
         await page.waitForTimeout(320);
 
-        const tableBox = await page.getByTestId('seat-table-container').boundingBox();
-        const centerBox = await page.getByTestId('table-center-panel').boundingBox();
-        expect(tableBox).not.toBeNull();
-        expect(centerBox).not.toBeNull();
+        // Zero page scroll and zero inner scroll boxes in card row/prompt
+        const scrollAudit = await page.evaluate(() => {
+          const se = document.scrollingElement ?? document.documentElement;
+          const inner: string[] = [];
+          const center = document.querySelector('[data-testid="table-center-panel"]');
+          if (center) {
+            for (const el of [center, ...Array.from(center.querySelectorAll('*'))]) {
+              const st = window.getComputedStyle(el);
+              if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+                inner.push(`Y:${el.tagName}`);
+              }
+              if ((st.overflowX === 'auto' || st.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1) {
+                inner.push(`X:${el.tagName}`);
+              }
+            }
+          }
+          return {
+            pageH: se.scrollHeight,
+            innerH: window.innerHeight,
+            inner,
+          };
+        });
+        expect(scrollAudit.pageH).toBeLessThanOrEqual(scrollAudit.innerH + 1);
+        expect(scrollAudit.inner).toEqual([]);
 
-        const seats = page
-          .getByTestId('desktop-seat-ring')
-          .locator(':scope > div > [data-testid^="desktop-seat-"]');
-        expect(await seats.count()).toBe(sc.players);
+        if (vp.expectsRingOnFocus) {
+          const tableBox = await page.getByTestId('seat-table-container').boundingBox();
+          const centerBox = await page.getByTestId('table-center-panel').boundingBox();
+          expect(tableBox).not.toBeNull();
+          expect(centerBox).not.toBeNull();
 
-        for (let i = 0; i < sc.players; i++) {
-          const box = await seats.nth(i).boundingBox();
-          expect(box).not.toBeNull();
-          expect(rectsOverlap(box!, centerBox!, 4)).toBe(false);
+          const seats = page
+            .getByTestId('desktop-seat-ring')
+            .locator(':scope > div > [data-testid^="desktop-seat-"]');
+          expect(await seats.count()).toBe(sc.players);
+
+          for (let i = 0; i < sc.players; i++) {
+            const box = await seats.nth(i).boundingBox();
+            expect(box).not.toBeNull();
+            expect(rectsOverlap(box!, centerBox!, 4)).toBe(false);
+          }
+        } else {
+          // 768-1279px uses focus layout during your turn (no cramped seat ring)
+          await expect(page.getByTestId('desktop-seat-ring')).toHaveCount(0);
         }
 
         const mainBtn = page.getByTestId(sc.mainTestId);

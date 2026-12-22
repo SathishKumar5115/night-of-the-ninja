@@ -5,6 +5,7 @@ import {
   classifyLogTone,
   formatCompactLog,
   getLogGroupLabel,
+  isSystemNoiseLog,
   type LogEventTone,
 } from '../lib/log-format.js';
 
@@ -51,7 +52,8 @@ export function DesktopRecentEventsColumn({
   onOpenFullLog,
   compactTablet = false,
 }: DesktopRecentEventsProps) {
-  const recent = [...log].reverse().slice(0, 10);
+  const filtered = log.filter((e) => !isSystemNoiseLog(e));
+  const recent = [...filtered].reverse().slice(0, 10);
   const newestId = recent[0]?.id ?? null;
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -161,7 +163,8 @@ export function MobileRecentEventsStrip({
   maxItems = 3,
   compactSingleLine = false,
 }: MobileRecentEventsProps) {
-  const recent = [...log].reverse().slice(0, compactSingleLine ? 1 : maxItems);
+  const filtered = log.filter((e) => !isSystemNoiseLog(e));
+  const recent = [...filtered].reverse().slice(0, compactSingleLine ? 1 : maxItems);
   const touchStartYRef = useRef<number | null>(null);
 
   if (compactSingleLine) {

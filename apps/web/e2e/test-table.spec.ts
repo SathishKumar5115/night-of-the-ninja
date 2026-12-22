@@ -356,7 +356,7 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
 
     // Ready Sensei on House View -> Auto bots already readied -> enters Draft Pick 1
     await page.getByRole('button', { name: 'Ready for Draft' }).click();
-    await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 8_000 });
+    await expect(page.getByText(/Draft Pick 1\/2/)).toBeVisible({ timeout: 8_000 });
 
     // Pick 1 for Sensei (first tap selects & shows rules, button confirms), then Follow switches to Manual Bot 2!
     await page.locator('[data-testid="draft-card-row"] [data-card-kind]').first().click();
@@ -364,26 +364,27 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
     await page.getByTestId('prompt-primary-btn').click();
     await page.waitForTimeout(250);
     // Manual bot now needs Draft Pick 1 too (verify second tap on same card also confirms)
-    await expect(page.getByText(/Ninja Draft · Pick 1 of 2/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/Draft Pick 1\/2/)).toBeVisible({ timeout: 5_000 });
     const botCard = page.locator('[data-testid="draft-card-row"] [data-card-kind]').first();
     await botCard.click();
     await expect(botCard).toHaveAttribute('data-selected', 'true');
     await botCard.click();
-    await expect(page.getByText(/Ninja Draft · Pick 2 of 2/)).toBeVisible({ timeout: 8_000 });
+    await expect(page.getByText(/Draft Pick 2\/2/)).toBeVisible({ timeout: 8_000 });
 
     // Fast-forward to Round 2 via "Next Round" button
     await page.getByTestId('test-next-round-btn').click();
-    await expect(page.getByText(/Round 2 · Secret Allegiance|Final Standings/)).toBeVisible({
+    await expect(page.getByText(/Inspect Your House Card|Final Standings/)).toBeVisible({
       timeout: 12_000,
     });
 
-    // Open all 4 Device Preview sizes and screenshot each one
+    // Open all 4 Device Preview sizes (admin bar is hidden by default inside previews, with Show admin bar pill!)
     for (const presetId of ['360x740', '390x844', '768x1024', '1366x768'] as const) {
       await page.getByTestId(`test-preview-${presetId}`).click();
       const modal = page.getByTestId('device-preview-modal');
       await expect(modal).toBeVisible();
       const frame = page.frameLocator('[data-testid="device-preview-modal"] iframe');
-      await expect(frame.getByTestId('test-table-bar')).toBeVisible({ timeout: 10_000 });
+      await expect(frame.getByTestId('show-admin-bar-btn')).toBeVisible({ timeout: 10_000 });
+      await expect(frame.getByTestId('test-table-bar')).toHaveCount(0);
       await page.waitForTimeout(250);
       await page.screenshot({
         path: join(TEST_SCREENSHOT_DIR, `test-table-preview-${presetId}.png`),

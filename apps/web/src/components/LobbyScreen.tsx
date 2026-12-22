@@ -110,6 +110,7 @@ export function LobbyScreen({
   onLeaveHome,
 }: LobbyScreenProps) {
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [settingsExpanded, setSettingsExpanded] = useState(false);
   const isHost = playerId !== null && view.hostId === playerId;
   const selfPlayer = playerId ? view.players.find((p) => p.id === playerId) : undefined;
   const isSelfReady = Boolean(selfPlayer?.lobbyReady);
@@ -182,10 +183,10 @@ export function LobbyScreen({
   };
 
   return (
-    <div className="safe-shell relative flex flex-col items-center justify-center px-4 py-6">
+    <div className="safe-shell relative flex min-h-[100dvh] flex-col items-center justify-center px-4 py-3 sm:py-4">
       <TableBackground mood="night" />
 
-      <div className="paper-panel paper-deckled relative z-10 w-full max-w-3xl space-y-5 overflow-hidden rounded-2xl border p-5 backdrop-blur-md">
+      <div className="paper-panel paper-deckled relative z-10 w-full max-w-3xl space-y-3.5 overflow-hidden rounded-2xl border p-4 backdrop-blur-md sm:p-5">
         {testMeta?.enabled && (
           <div
             data-testid="test-table-ribbon"
@@ -211,13 +212,16 @@ export function LobbyScreen({
           </div>
         )}
 
-        {/* Room code & link */}
-        <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-night-rim/45 pb-4">
+        {/* Room code & link (always plain monospace so letters like U/V or 1/7 are unmistakable) */}
+        <div className="relative flex flex-wrap items-center justify-between gap-2.5 border-b border-night-rim/45 pb-3">
           <div>
             <p className="text-[0.68rem] font-semibold uppercase tracking-widest text-moon-dim">
               Room Code
             </p>
-            <div className="font-brush text-4xl tracking-[0.18em] text-gold-bright">
+            <div
+              data-testid="lobby-room-code"
+              className="font-mono text-3xl font-extrabold tracking-[0.22em] text-gold-bright sm:text-4xl"
+            >
               {view.roomCode}
             </div>
           </div>
@@ -392,25 +396,33 @@ export function LobbyScreen({
           </ul>
         </div>
 
-        {/* Room Settings (Host editable; read-only for everyone else; locked once game starts) */}
+        {/* Room Settings (collapsible so Lobby fits 720px tall without scrolling; Host editable, read-only for others) */}
         <section
           data-testid="room-settings-panel"
-          className="paper-sheet relative space-y-3 rounded-xl border border-night-rim/60 p-3.5"
+          className="paper-sheet relative rounded-xl border border-night-rim/60 p-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-night-rim/40 pb-2.5">
-            <div>
-              <h2 className="text-xs font-bold uppercase tracking-wider text-gold-bright">
-                Room Settings
-              </h2>
-              <p className="text-[0.68rem] text-moon-dim">
-                {isHost
-                  ? 'Shared by all players (no-tell timing). Locks when match starts.'
-                  : 'Read-only · Configured by host before match starts.'}
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="toggle-room-settings-btn"
+              aria-expanded={settingsExpanded}
+              onClick={() => setSettingsExpanded((o) => !o)}
+              className="flex items-center gap-2 text-left"
+            >
+              <span className="text-xs font-bold uppercase tracking-wider text-gold-bright">
+                Room Settings {settingsExpanded ? '▴' : '▾'}
+              </span>
+              <span className="rounded border border-night-rim/55 bg-night-deep/65 px-2 py-0.5 text-[0.66rem] font-semibold text-moon-muted">
+                {settings.timersEnabled
+                  ? activePreset === 'CUSTOM'
+                    ? 'Custom'
+                    : PRESET_LABELS[activePreset]
+                  : 'Timers Off'}
+              </span>
+            </button>
 
-            {/* Honor to Win */}
-            <div className="flex items-center gap-2 rounded-lg border border-gold-seal/45 bg-night-deep/65 px-2.5 py-1.5">
+            {/* Honor to Win always visible in header */}
+            <div className="flex items-center gap-2 rounded-lg border border-gold-seal/45 bg-night-deep/65 px-2.5 py-1">
               <ShurikenTokenIcon className="h-3.5 w-3.5" />
               <span className="text-[0.68rem] font-semibold text-moon-muted">
                 Honor to Win
@@ -435,50 +447,22 @@ export function LobbyScreen({
             </div>
           </div>
 
-          {/* Presets & Timers On/Off */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(['RELAXED', 'NORMAL', 'FAST'] as const).map((presetKey) => {
-                const isActive = activePreset === presetKey;
-                return (
-                  <button
-                    key={presetKey}
-                    type="button"
-                    disabled={!isHost}
-                    onClick={() => applyPreset(presetKey)}
-                    className={`px-2.5 py-1 text-[0.7rem] ${
-                      isActive ? 'btn-seal' : 'btn-tab'
-                    }`}
-                  >
-                    {PRESET_LABELS[presetKey]}
-                  </button>
-                );
-              })}
-              {activePreset === 'CUSTOM' && settings.timersEnabled && (
-                <span className="rounded border border-night-rim/60 bg-night-deep/65 px-2 py-1 text-[0.66rem] font-semibold text-moon-muted">
-                  Custom
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {testMeta?.enabled && (
-                <button
-                  type="button"
-                  data-testid="toggle-keep-lobby-order"
-                  disabled={!isHost}
-                  aria-pressed={Boolean(settings.keepLobbyOrder)}
-                  onClick={() =>
-                    updateSettings({ keepLobbyOrder: !settings.keepLobbyOrder })
-                  }
-                  className={`px-2.5 py-1 text-[0.7rem] ${
-                    settings.keepLobbyOrder ? 'btn-seal' : 'btn-tab'
-                  }`}
-                >
-                  Keep lobby order: {settings.keepLobbyOrder ? 'On' : 'Off'}
-                </button>
-              )}
-
+          {testMeta?.enabled && !settingsExpanded && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-night-rim/35 pt-2">
+              <button
+                type="button"
+                data-testid="toggle-keep-lobby-order"
+                disabled={!isHost}
+                aria-pressed={Boolean(settings.keepLobbyOrder)}
+                onClick={() =>
+                  updateSettings({ keepLobbyOrder: !settings.keepLobbyOrder })
+                }
+                className={`px-2.5 py-1 text-[0.7rem] ${
+                  settings.keepLobbyOrder ? 'btn-seal' : 'btn-tab'
+                }`}
+              >
+                Keep lobby order: {settings.keepLobbyOrder ? 'On' : 'Off'}
+              </button>
               <button
                 type="button"
                 disabled={!isHost}
@@ -491,54 +475,122 @@ export function LobbyScreen({
                 {settings.timersEnabled ? 'Timers: On' : 'Timers: Off'}
               </button>
             </div>
-          </div>
+          )}
 
-          {/* Per-step timer lengths (custom paper steppers, zero browser number spinners) */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {TIMER_FIELDS.map((field) => {
-              const sec = Math.round(settings[field.key] / 1_000);
-              const disabledByOff = !settings.timersEnabled && field.decisionStep;
-              return (
-                <div
-                  key={field.key}
-                  className={`flex items-center justify-between gap-2 rounded-lg border border-night-rim/45 bg-night-deep/55 px-2.5 py-1.5 text-[0.7rem] ${
-                    disabledByOff ? 'opacity-50' : ''
-                  }`}
-                >
-                  <span className="truncate font-medium text-moon-muted">
-                    {field.label}
-                  </span>
-                  {isHost ? (
-                    <NumberStepper
-                      value={sec}
-                      min={field.minSec}
-                      max={field.maxSec}
-                      unit="s"
-                      disabled={disabledByOff}
-                      label={`${field.label} seconds`}
-                      onChange={(nextSec) =>
-                        handleTimerSecondsChange(
-                          field.key,
-                          field.minSec,
-                          field.maxSec,
-                          nextSec,
-                        )
-                      }
-                    />
-                  ) : (
-                    <span className="shrink-0 font-mono text-xs font-bold text-moon-cream">
-                      {disabledByOff ? 'Off' : `${sec}s`}
+          {settingsExpanded && (
+            <div className="mt-2.5 space-y-2.5 border-t border-night-rim/40 pt-2.5">
+              <p className="text-[0.68rem] text-moon-dim">
+                {isHost
+                  ? 'Shared by all players (no-tell timing). Locks when match starts.'
+                  : 'Read-only · Configured by host before match starts.'}
+              </p>
+
+              {/* Presets & Timers On/Off */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['RELAXED', 'NORMAL', 'FAST'] as const).map((presetKey) => {
+                    const isActive = activePreset === presetKey;
+                    return (
+                      <button
+                        key={presetKey}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => applyPreset(presetKey)}
+                        className={`px-2.5 py-1 text-[0.7rem] ${
+                          isActive ? 'btn-seal' : 'btn-tab'
+                        }`}
+                      >
+                        {PRESET_LABELS[presetKey]}
+                      </button>
+                    );
+                  })}
+                  {activePreset === 'CUSTOM' && settings.timersEnabled && (
+                    <span className="rounded border border-night-rim/60 bg-night-deep/65 px-2 py-1 text-[0.66rem] font-semibold text-moon-muted">
+                      Custom
                     </span>
                   )}
                 </div>
-              );
-            })}
-          </div>
 
-          {!settings.timersEnabled && (
-            <p className="text-[0.68rem] text-gold-bright">
-              Decision timers are off — every step waits for players to lock in (short Reveal & phase beats still auto-advance).
-            </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {testMeta?.enabled && (
+                    <button
+                      type="button"
+                      data-testid="toggle-keep-lobby-order"
+                      disabled={!isHost}
+                      aria-pressed={Boolean(settings.keepLobbyOrder)}
+                      onClick={() =>
+                        updateSettings({ keepLobbyOrder: !settings.keepLobbyOrder })
+                      }
+                      className={`px-2.5 py-1 text-[0.7rem] ${
+                        settings.keepLobbyOrder ? 'btn-seal' : 'btn-tab'
+                      }`}
+                    >
+                      Keep lobby order: {settings.keepLobbyOrder ? 'On' : 'Off'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => updateSettings({ timersEnabled: !settings.timersEnabled })}
+                    aria-pressed={!settings.timersEnabled}
+                    className={`px-2.5 py-1 text-[0.7rem] ${
+                      settings.timersEnabled ? 'btn-tab btn-tab-gold' : 'btn-seal'
+                    }`}
+                  >
+                    {settings.timersEnabled ? 'Timers: On' : 'Timers: Off'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-step timer lengths (custom paper steppers, zero browser number spinners) */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {TIMER_FIELDS.map((field) => {
+                  const sec = Math.round(settings[field.key] / 1_000);
+                  const disabledByOff = !settings.timersEnabled && field.decisionStep;
+                  return (
+                    <div
+                      key={field.key}
+                      className={`flex items-center justify-between gap-2 rounded-lg border border-night-rim/45 bg-night-deep/55 px-2.5 py-1.5 text-[0.7rem] ${
+                        disabledByOff ? 'opacity-50' : ''
+                      }`}
+                    >
+                      <span className="truncate font-medium text-moon-muted">
+                        {field.label}
+                      </span>
+                      {isHost ? (
+                        <NumberStepper
+                          value={sec}
+                          min={field.minSec}
+                          max={field.maxSec}
+                          unit="s"
+                          disabled={disabledByOff}
+                          label={`${field.label} seconds`}
+                          onChange={(nextSec) =>
+                            handleTimerSecondsChange(
+                              field.key,
+                              field.minSec,
+                              field.maxSec,
+                              nextSec,
+                            )
+                          }
+                        />
+                      ) : (
+                        <span className="shrink-0 font-mono text-xs font-bold text-moon-cream">
+                          {disabledByOff ? 'Off' : `${sec}s`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!settings.timersEnabled && (
+                <p className="text-[0.68rem] text-gold-bright">
+                  Decision timers are off — every step waits for players to lock in (short Reveal &amp; phase beats still auto-advance).
+                </p>
+              )}
+            </div>
           )}
         </section>
 

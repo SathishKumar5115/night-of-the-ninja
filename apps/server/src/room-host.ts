@@ -1330,6 +1330,15 @@ export class RoomHost {
         accountDisplayName: meta.accountDisplayName ?? null,
         accountAvatarStandee: meta.accountAvatarStandee ?? null,
       });
+      if (this.isTestTable()) {
+        this.lifecycle.status = 'CLOSED';
+        this.lifecycle.expireAt = null;
+        this.lifecycle.lastActivityAt = nowMs;
+        await this.storage.deleteAlarm();
+        await this.persist();
+        await this.syncRegistry();
+        return;
+      }
     }
 
     // Rematch resets statsRecorded so the next completed match records fresh stats
@@ -1642,9 +1651,21 @@ export class RoomHost {
       }
     }
 
-    // If nobody is connected anymore, schedule room expiration (while keeping room resumable until expiry)
+    // If nobody is connected anymore:
+    // - Test tables end immediately when the admin leaves so they don't sit in the room list.
+    // - Normal rooms survive and schedule empty-room expiration.
     const remainingSockets = this.countActiveHelloSockets(conn.id);
     if (remainingSockets === 0 && this.lifecycle.status === 'ACTIVE') {
+      if (this.isTestTable()) {
+        this.lifecycle.status = 'CLOSED';
+        this.lifecycle.expireAt = null;
+        this.lifecycle.allDisconnectedSince = nowMs;
+        this.lifecycle.lastActivityAt = nowMs;
+        await this.storage.deleteAlarm();
+        await this.persist();
+        await this.syncRegistry();
+        return;
+      }
       const ttl =
         this.state.phase === 'LOBBY'
           ? this.emptyLobbyExpireMs

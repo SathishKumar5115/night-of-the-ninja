@@ -3,7 +3,7 @@ import { MotionConfig } from 'motion/react';
 import { CARD_GUIDEBOOK, type AuthUser, type NinjaCard } from '@notn/shared';
 import { AdminModal } from './components/AdminModal.js';
 import { AuthModal } from './components/AuthModal.js';
-import { NinjaCardFrame } from './components/CardFrame.js';
+import { BrushSafeText, NinjaCardFrame } from './components/CardFrame.js';
 import { GameTable } from './components/GameTable.js';
 import { GuidebookModal } from './components/GuidebookModal.js';
 import { HomeScreen } from './components/HomeScreen.js';
@@ -179,7 +179,7 @@ export function App() {
       >
         <header>
           <h1 className="font-brush text-2xl text-gold-bright">
-            Ninja Card Gallery (All 13 Cards)
+            <BrushSafeText text="Ninja Card Gallery (All 13 Cards)" />
           </h1>
           <p className="text-xs text-moon-muted">
             Rendered at sm, md, and lg to verify full card names and unobstructed art.
@@ -241,6 +241,8 @@ export function App() {
             onOpenSettings={() => setSettingsOpen(true)}
             onReturnHome={() => {}}
             initialExplainCard={demoFixture.explainCard ?? null}
+            initialPeekResult={demoFixture.initialPeekResult ?? null}
+            initialKillMoment={demoFixture.initialKillMoment ?? null}
           />
         )}
         <GuidebookModal
@@ -314,7 +316,10 @@ export function App() {
       <div className="safe-shell flex flex-col items-center justify-center bg-night-deep px-4 text-center">
         <div className="paper-panel paper-deckled max-w-sm space-y-4 overflow-hidden rounded-2xl border border-gold-seal/70 p-6">
           <h1 className="font-brush relative text-xl text-moon-cream">
-            Already in Room {room.alreadyInRoomCode}
+            Already in Room{' '}
+            <span className="font-mono font-extrabold text-gold-bright">
+              {room.alreadyInRoomCode}
+            </span>
           </h1>
           <p className="relative text-sm text-moon-muted">
             {room.alreadyInRoomMessage ??
@@ -425,7 +430,11 @@ export function App() {
       <div className="safe-shell flex flex-col items-center justify-center bg-night-deep px-4 text-center">
         <div className="paper-panel paper-deckled max-w-sm space-y-4 overflow-hidden rounded-2xl border border-gold-seal/70 p-6">
           <h1 className="font-brush relative text-xl text-moon-cream">
-            Room {roomCode} is Full
+            Room{' '}
+            <span className="font-mono font-extrabold text-gold-bright">
+              {roomCode}
+            </span>{' '}
+            is Full
           </h1>
           <p className="relative text-sm text-moon-muted">
             All 11 seats are taken. You can watch as a spectator with public table info only.
@@ -564,7 +573,7 @@ export function App() {
   if (!room.view) {
     return wrapMotion(
       <div className="safe-shell flex flex-col items-center justify-center gap-3 bg-night-deep px-4 text-center">
-        <p className="font-brush text-2xl tracking-[0.2em] text-gold-bright">
+        <p className="font-mono text-2xl font-extrabold tracking-[0.22em] text-gold-bright">
           {roomCode}
         </p>
         <p className="text-sm text-moon-muted">

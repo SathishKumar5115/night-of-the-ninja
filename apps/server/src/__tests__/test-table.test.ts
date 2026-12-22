@@ -418,4 +418,39 @@ describe('Admin Test Table & Bot Sandbox', () => {
     expect(botResult.alarmsPerRound).toBeLessThanOrEqual(humanResult.alarmsPerRound + 0.5);
     expect(botResult.alarmsPerRound).toBeLessThanOrEqual(12);
   });
+
+  it('closes a test table immediately when the admin leaves so it does not linger in the room list', async () => {
+    const storage = new TrackedStorage();
+    const conns: TestSocket[] = [];
+    let lastRegistryStatus: string | null = null;
+    const host = new RoomHost({
+      roomCode: 'TEND',
+      storage,
+      getConnections: () => conns,
+      onRegistrySync: (snap) => {
+        lastRegistryStatus = snap.status;
+      },
+    });
+    await host.markCreated({ testTable: true, ownerAccountId: 'acc-admin' });
+
+    const owner = new TestSocket('c-owner');
+    owner.setMeta({
+      playerId: null,
+      sessionToken: null,
+      guestName: null,
+      accountId: 'acc-admin',
+      accountDisplayName: 'Admin',
+      accountAvatarStandee: 1,
+    });
+    conns.push(owner);
+    await host.onMessage(owner, JSON.stringify({ type: 'HELLO', sessionToken: 'tok-admin', name: 'Admin' }));
+    expect(lastRegistryStatus).toBe('LOBBY');
+
+    // Admin disconnects -> test table closes immediately (no lingering open room)
+    conns.length = 0;
+    await host.onClose(owner);
+    expect(host.getLifecycleForTest().status).toBe('CLOSED');
+    expect(lastRegistryStatus).toBe('CLOSED');
+    expect(storage.alarmAt).toBeNull();
+  });
 });

@@ -35,6 +35,9 @@ export function TestTableBar({
   onSendTestMessage,
 }: TestTableBarProps) {
   const [followAction, setFollowAction] = useState(true);
+  // Device previews hide the admin bar by default so the admin sees the exact player screen
+  const [barHidden, setBarHidden] = useState(isPreviewFrame);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewPreset, setPreviewPreset] = useState<
     (typeof DEVICE_PREVIEW_PRESETS)[number] | null
   >(null);
@@ -57,15 +60,28 @@ export function TestTableBar({
       ? `${window.location.origin}/?room=${encodeURIComponent(roomCode)}&preview=1`
       : `/?room=${encodeURIComponent(roomCode)}&preview=1`;
 
+  if (barHidden) {
+    return (
+      <button
+        type="button"
+        data-testid="show-admin-bar-btn"
+        onClick={() => setBarHidden(false)}
+        className="fixed bottom-1.5 left-1.5 z-50 rounded-full border border-gold-seal/65 bg-night-deep/85 px-2.5 py-1 text-[10px] font-bold text-gold-bright opacity-65 shadow-lg backdrop-blur-xs transition hover:opacity-100"
+      >
+        Show admin bar
+      </button>
+    );
+  }
+
   return (
     <>
       <div
         data-testid="test-table-bar"
-        className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-gold-seal/65 bg-night-deep/95 px-2.5 py-1.5 text-[0.68rem] text-moon-cream shadow-md"
+        className="relative z-40 flex h-[34px] shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-gold-seal/65 bg-night-deep/95 px-2 text-[0.68rem] text-moon-cream shadow-md md:h-auto md:flex-wrap md:gap-1.5 md:px-2.5 md:py-1.5"
       >
-        {/* Seat switcher + per-bot Auto/Manual toggle */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-          <span className="mr-1 rounded border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 text-[0.6rem] font-extrabold uppercase tracking-wider text-amber-200">
+        {/* Seat switcher: single 32px horizontal scrolling row on phones, wrapped on md+ */}
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto md:flex-wrap md:overflow-visible">
+          <span className="hidden shrink-0 rounded border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 text-[0.6rem] font-extrabold uppercase tracking-wider text-amber-200 md:inline">
             Test Table
           </span>
 
@@ -74,7 +90,7 @@ export function TestTableBar({
             return (
               <div
                 key={seat.playerId}
-                className={`inline-flex items-center overflow-hidden rounded-lg border ${
+                className={`inline-flex h-[26px] shrink-0 items-center overflow-hidden rounded-lg border md:h-auto ${
                   isActive
                     ? 'border-gold-bright bg-gold-seal/25 ring-1 ring-gold-seal'
                     : 'border-night-rim/65 bg-night-indigo/90'
@@ -89,19 +105,21 @@ export function TestTableBar({
                       playerId: seat.playerId,
                     })
                   }
-                  className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-moon-cream transition hover:bg-night-mist/60"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 font-semibold text-moon-cream transition hover:bg-night-mist/60 md:px-2 md:py-1"
                 >
                   {seat.waitingForAction && (
                     <span
                       data-testid={`test-seat-waiting-${seat.playerId}`}
                       title="Waiting for action"
-                      className="h-2 w-2 rounded-full bg-gold-bright shadow-[0_0_6px_var(--color-gold-bright)]"
+                      className="h-1.5 w-1.5 rounded-full bg-gold-bright shadow-[0_0_6px_var(--color-gold-bright)] md:h-2 md:w-2"
                     />
                   )}
-                  <span className="font-mono text-[0.6rem] text-moon-dim">
+                  <span className="hidden font-mono text-[0.6rem] text-moon-dim md:inline">
                     #{seat.seat + 1}
                   </span>
-                  <span className="max-w-[5.5rem] truncate">{seat.name}</span>
+                  <span className="max-w-[4.5rem] truncate text-[11px] md:max-w-[5.5rem] md:text-[0.68rem]">
+                    {seat.name}
+                  </span>
                 </button>
 
                 {seat.isBot && (
@@ -118,7 +136,7 @@ export function TestTableBar({
                         mode: seat.botMode === 'AUTO' ? 'MANUAL' : 'AUTO',
                       })
                     }
-                    className={`border-l border-night-rim/55 px-1.5 py-1 text-[0.58rem] font-extrabold uppercase tracking-wider transition ${
+                    className={`hidden border-l border-night-rim/55 px-1.5 py-1 text-[0.58rem] font-extrabold uppercase tracking-wider transition md:inline-block ${
                       seat.botMode === 'MANUAL'
                         ? 'bg-seal-crimson/45 text-rose-100 hover:bg-seal-crimson/65'
                         : 'bg-night-slate/85 text-emerald-200 hover:bg-night-mist'
@@ -132,8 +150,75 @@ export function TestTableBar({
           })}
         </div>
 
-        {/* Follow, Step, Run to next round, and Device preview buttons */}
-        <div className="flex flex-wrap items-center gap-1">
+        {/* Phone compact "⋯" menu for Follow / Step / Next Round / Bot modes / Hide */}
+        <div className="relative shrink-0 md:hidden">
+          <button
+            type="button"
+            data-testid="test-mobile-menu-btn"
+            aria-label="Test controls"
+            onClick={() => setMobileMenuOpen((o) => !o)}
+            className="btn-tab flex h-[26px] w-8 items-center justify-center text-sm font-bold"
+          >
+            ⋯
+          </button>
+
+          {mobileMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setMobileMenuOpen(false)}
+              />
+              <div
+                data-testid="test-mobile-menu"
+                className="paper-panel absolute top-full right-0 z-50 mt-1 flex w-48 flex-col gap-1 rounded-xl border border-gold-seal/65 p-2 shadow-2xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => setFollowAction((v) => !v)}
+                  className={`min-h-[34px] justify-start px-2.5 py-1 text-xs ${
+                    followAction ? 'btn-seal' : 'btn-tab'
+                  }`}
+                >
+                  Follow: {followAction ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSendTestMessage({ type: 'TEST_STEP_BOTS' });
+                  }}
+                  className="btn-tab btn-tab-gold min-h-[34px] justify-start px-2.5 py-1 text-xs"
+                >
+                  Step bots
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSendTestMessage({ type: 'TEST_RUN_TO_NEXT_ROUND' });
+                  }}
+                  className="btn-tab min-h-[34px] justify-start px-2.5 py-1 text-xs"
+                >
+                  Run to next round
+                </button>
+                <button
+                  type="button"
+                  data-testid="hide-admin-bar-mobile-btn"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setBarHidden(true);
+                  }}
+                  className="btn-tab min-h-[34px] justify-start px-2.5 py-1 text-xs text-gold-bright"
+                >
+                  Hide admin bar
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Desktop Follow, Step, Run to next round, Hide bar, and Device preview buttons */}
+        <div className="hidden flex-wrap items-center gap-1 md:flex">
           <button
             type="button"
             data-testid="test-follow-toggle"
@@ -164,8 +249,17 @@ export function TestTableBar({
             Next Round
           </button>
 
+          <button
+            type="button"
+            data-testid="hide-admin-bar-btn"
+            onClick={() => setBarHidden(true)}
+            className="btn-tab px-2 py-1 text-[0.64rem] text-moon-muted"
+          >
+            Hide bar
+          </button>
+
           {!isPreviewFrame && (
-            <div className="ml-1 hidden items-center gap-1 border-l border-night-rim/50 pl-1.5 sm:flex">
+            <div className="ml-1 flex items-center gap-1 border-l border-night-rim/50 pl-1.5">
               {DEVICE_PREVIEW_PRESETS.map((preset) => (
                 <button
                   key={preset.id}

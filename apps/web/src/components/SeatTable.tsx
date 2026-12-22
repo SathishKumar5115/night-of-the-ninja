@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import type { PublicPlayerView } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
@@ -21,8 +21,8 @@ interface SeatTableProps {
   players: PublicPlayerView[];
   selfId: string | null;
   hostId: string | null;
-  /** True when the viewer must act on a prompt right now (triggers phone focus mode: hides seat grid, prompt fills height) */
-  isMyTurn?: boolean;
+  /** True when the center prompt should fill the table area (hiding the phone seat grid or tablet/mid-width ring) */
+  focusMode?: boolean;
   activeActorId?: string | null;
   highlightedTargetIds?: readonly string[];
   selectableTargetIds?: readonly string[];
@@ -41,47 +41,6 @@ function getDesktopSeatTier(playerCount: number): DesktopSeatTier {
   return 'crowded';
 }
 
-const DESKTOP_TIER_STYLES: Record<
-  DesktopSeatTier,
-  {
-    card: string;
-    shortCard: string;
-    standee: string;
-    shortStandee: string;
-    name: string;
-    centerBox: string;
-    shortCenterBox: string;
-  }
-> = {
-  spacious: {
-    card: 'w-[9.5rem] lg:w-[13rem] 2xl:w-[16rem] p-1.5 lg:p-2 gap-2',
-    shortCard: 'w-[9rem] lg:w-[11.5rem] p-1.5 gap-1.5',
-    standee: 'h-14 w-14 lg:h-16 lg:w-16 2xl:h-22 2xl:w-22',
-    shortStandee: 'h-10 w-10 lg:h-11 lg:w-11',
-    name: 'text-xs lg:text-sm 2xl:text-base',
-    centerBox: 'md:max-h-[65%] md:w-[min(17rem,44%)] lg:max-h-[68%] lg:w-[min(28rem,44%)] 2xl:w-[min(32rem,45%)]',
-    shortCenterBox: 'md:max-h-[66%] md:w-[min(17rem,44%)] lg:max-h-[68%] lg:w-[min(28rem,46%)]',
-  },
-  balanced: {
-    card: 'w-[8rem] lg:w-[10.5rem] 2xl:w-[14rem] p-1.5 lg:p-2 gap-1.5 lg:gap-2',
-    shortCard: 'w-[7.75rem] lg:w-[9.5rem] p-1 lg:p-1.5 gap-1.5',
-    standee: 'h-11 w-11 lg:h-13 lg:w-13 2xl:h-18 2xl:w-18',
-    shortStandee: 'h-8 w-8 lg:h-10 lg:w-10',
-    name: 'text-[0.68rem] lg:text-xs 2xl:text-sm',
-    centerBox: 'md:max-h-[62%] md:w-[min(15.5rem,42%)] lg:max-h-[66%] lg:w-[min(25rem,42%)] 2xl:w-[min(32rem,45%)]',
-    shortCenterBox: 'md:max-h-[66%] md:w-[min(15.5rem,42%)] lg:max-h-[66%] lg:w-[min(25rem,44%)]',
-  },
-  crowded: {
-    card: 'w-[7.25rem] lg:w-[9.25rem] 2xl:w-[12rem] p-1 lg:p-1.5 gap-1.5',
-    shortCard: 'w-[7rem] lg:w-[8.25rem] px-1 py-0.5 gap-1',
-    standee: 'h-9 w-9 lg:h-11 lg:w-11 2xl:h-15 2xl:w-15',
-    shortStandee: 'h-6 w-6 lg:h-7 lg:w-7',
-    name: 'text-[0.64rem] lg:text-[0.7rem] 2xl:text-xs',
-    centerBox: 'md:max-h-[62%] md:w-[min(16rem,44%)] lg:max-h-[64%] lg:w-[min(23rem,38%)] 2xl:w-[min(29rem,40%)]',
-    shortCenterBox: 'md:max-h-[62%] md:w-[min(16rem,44%)] lg:max-h-[64%] lg:w-[min(21.5rem,36%)]',
-  },
-};
-
 function NotesTagIcon({ className = 'h-3 w-3' }: { className?: string }) {
   return (
     <svg
@@ -96,6 +55,19 @@ function NotesTagIcon({ className = 'h-3 w-3' }: { className?: string }) {
     >
       <path d="M3 2.5h7.5L13 5v8.5H3V2.5Z" />
       <path d="M5.5 7h5M5.5 10h3.5" />
+    </svg>
+  );
+}
+
+function HostCrownIcon({ className = 'h-3 w-3' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      className={className}
+      aria-label="Host"
+    >
+      <path d="M2 12.5h12v1.2H2v-1.2Zm0-1.3L1.4 5.2l3.4 2.4L8 3.2l3.2 4.4 3.4-2.4-.6 6H2Z" />
     </svg>
   );
 }
@@ -139,7 +111,192 @@ function StandeeFigure({
   );
 }
 
-function SeatBadge({
+/**
+ * Wolvesville / ONUW style phone seat chip:
+ * - Full-width readable name on its own line (>= 13px bold, up to 2 lines, never truncated to "…")
+ * - Compact metadata row underneath (alive/connected dot, #seat, honor, host crown icon, notes icon)
+ * - "You" = gold outline, "Host" = crown icon (zero text tags)
+ * - Revealed House / played cards shown as one compact row of icon badges (never stacked text blocks)
+ */
+function PhoneSeatChip({
+  player,
+  isSelf,
+  isHost,
+  isActor,
+  isTargeted,
+  isSelectable,
+  isSelected,
+  notes,
+  ultraCompact = false,
+  onSelect,
+  onOpenNotes,
+}: {
+  player: PublicPlayerView;
+  isSelf: boolean;
+  isHost: boolean;
+  isActor: boolean;
+  isTargeted: boolean;
+  isSelectable: boolean;
+  isSelected: boolean;
+  notes?: SeatNotesSummary;
+  ultraCompact?: boolean;
+  onSelect?: () => void;
+  onOpenNotes?: () => void;
+}) {
+  const borderClass = isSelected
+    ? 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
+    : isSelectable
+      ? 'border-gold-seal/80 bg-night-slate/92 hover:bg-night-mist/95 cursor-pointer'
+      : isTargeted
+        ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
+        : isActor
+          ? 'border-sky-400/80 ring-2 ring-sky-400/50 bg-night-slate/95'
+          : !player.alive
+            ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
+            : isSelf
+              ? 'border-gold-bright ring-1 ring-gold-seal/80 bg-night-slate/92'
+              : 'border-night-rim/65 bg-night-slate/88';
+
+  const hasIconBadges =
+    Boolean(player.revealedHouse) ||
+    player.playedCards.length > 0 ||
+    Boolean(notes?.guess);
+
+  const handleClick = () => {
+    if (isSelectable) {
+      onSelect?.();
+    } else {
+      onOpenNotes?.();
+    }
+  };
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={handleClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleClick();
+        }
+      }}
+      data-testid={`mobile-seat-${player.seat}`}
+      className={`paper-sheet relative flex w-full cursor-pointer flex-col justify-between rounded-xl border text-left backdrop-blur-md transition ${
+        ultraCompact ? 'gap-0.5 px-2 py-1' : 'gap-1 px-2.5 py-1.5'
+      } ${borderClass}`}
+    >
+      {/* Line 1: Full-width player name (>= 13px bold, up to 2 lines, never "…" for <= 14 chars) */}
+      <div
+        data-testid={`phone-seat-name-${player.seat}`}
+        className={`w-full break-words text-[13px] font-bold leading-[1.15] ${
+          !player.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
+        }`}
+      >
+        {player.name}
+      </div>
+
+      {/* Line 2: Compact metadata row — dot, #seat, honor, host crown, notes icon */}
+      <div className="flex w-full items-center justify-between gap-1 text-[10px]">
+        <div className="flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              !player.alive
+                ? 'bg-seal-crimson'
+                : player.connected
+                  ? 'bg-emerald-400'
+                  : 'bg-moon-dim/60'
+            }`}
+          />
+          {!ultraCompact && (
+            <span className="font-mono text-moon-dim">#{player.seat + 1}</span>
+          )}
+          <span className="inline-flex items-center gap-0.5 font-bold text-gold-bright">
+            <ShurikenTokenIcon className="h-2.5 w-2.5" />
+            {player.tokenCount}
+          </span>
+          {isHost && (
+            <HostCrownIcon className="h-3 w-3 shrink-0 text-gold-bright" />
+          )}
+          {player.finalScore !== null && (
+            <span className="font-bold text-emerald-200">{player.finalScore}p</span>
+          )}
+        </div>
+
+        {/* Compact icon badges inline when ultraCompact, or notes button */}
+        <div className="flex items-center gap-1">
+          {ultraCompact && player.revealedHouse && (
+            <span
+              title={formatHouse(player.revealedHouse)}
+              className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
+            >
+              <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
+              {player.revealedHouse.rank ?? 'R'}
+            </span>
+          )}
+          {onOpenNotes && (
+            <button
+              type="button"
+              aria-label={`Notes and guess for ${player.name}`}
+              data-testid={`mobile-seat-notes-btn-${player.seat}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenNotes();
+              }}
+              className={`flex h-4 w-4 items-center justify-center rounded border transition ${
+                notes?.hasPrivateIntel
+                  ? 'border-gold-seal/70 bg-gold-seal/20 text-gold-bright'
+                  : notes?.hasAnyNote
+                    ? 'border-night-rim bg-night-mist/80 text-moon-cream'
+                    : 'border-night-rim/50 bg-night-deep/55 text-moon-dim'
+              }`}
+            >
+              <NotesTagIcon className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Optional Row 3 (non-ultraCompact): single horizontal row of small icon badges only (never stacked text!) */}
+      {!ultraCompact && hasIconBadges && (
+        <div className="flex flex-nowrap items-center gap-1 overflow-hidden">
+          {player.revealedHouse && (
+            <span
+              title={formatHouse(player.revealedHouse)}
+              className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
+            >
+              <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
+              {player.revealedHouse.rank ?? 'R'}
+            </span>
+          )}
+          {player.playedCards.map((c) => {
+            const style = CATEGORY_STYLES[c.category];
+            return (
+              <span
+                key={c.id}
+                title={formatCardLabel(c)}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${style.badge}`}
+              >
+                <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
+                {c.initiative !== null ? `#${c.initiative}` : ''}
+              </span>
+            );
+          })}
+          {notes?.guess && (
+            <span
+              className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[9px] font-bold ${guessBadgeClass(notes.guess)}`}
+            >
+              {formatGuessLabel(notes.guess)}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DesktopSeatBadge({
   player,
   isSelf,
   isHost,
@@ -150,9 +307,8 @@ function SeatBadge({
   notes,
   onSelect,
   onOpenNotes,
-  desktopTier,
-  shortDesktop = false,
-  hideStandee = false,
+  widthPx,
+  compactHeight = false,
 }: {
   player: PublicPlayerView;
   isSelf: boolean;
@@ -164,14 +320,13 @@ function SeatBadge({
   notes?: SeatNotesSummary;
   onSelect?: () => void;
   onOpenNotes?: () => void;
-  desktopTier?: DesktopSeatTier;
-  shortDesktop?: boolean;
-  hideStandee?: boolean;
+  widthPx: number;
+  compactHeight?: boolean;
 }) {
   const borderClass = isSelected
-    ? 'border-gold-seal ring-2 ring-gold-seal/80 bg-night-mist/95'
+    ? 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
     : isSelectable
-      ? 'border-gold-seal/70 bg-night-slate/92 hover:bg-night-mist/95 hover:border-gold-bright cursor-pointer'
+      ? 'border-gold-bright/90 ring-2 ring-gold-seal/70 bg-night-slate/95 hover:bg-night-mist/95 cursor-pointer shadow-[0_0_16px_rgba(200,162,86,0.35)]'
       : isTargeted
         ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
         : isActor
@@ -179,60 +334,47 @@ function SeatBadge({
           : !player.alive
             ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
             : isSelf
-              ? 'border-gold-seal/70 bg-night-slate/92'
+              ? 'border-gold-bright/80 ring-1 ring-gold-seal/70 bg-night-slate/92'
               : 'border-night-rim/65 bg-night-slate/88';
 
-  const tierStyles = desktopTier ? DESKTOP_TIER_STYLES[desktopTier] : null;
-  const showInlineDesktopNotes =
-    Boolean(desktopTier) &&
-    Boolean(notes && (notes.privateNotes.length > 0 || notes.guess !== null));
+  const showInlineDesktopNotes = Boolean(
+    notes && (notes.privateNotes.length > 0 || notes.guess !== null),
+  );
 
-  const handleCardClick = () => {
-    if (isSelectable) {
-      onSelect?.();
-    } else if (!desktopTier) {
-      // On phones, tapping the seat opens its notes & guess sheet
-      onOpenNotes?.();
-    }
-  };
+  const standeeClass = compactHeight
+    ? 'h-7 w-7 lg:h-8 lg:w-8'
+    : widthPx >= 190
+      ? 'h-12 w-12 2xl:h-15 2xl:w-15'
+      : widthPx >= 150
+        ? 'h-10 w-10'
+        : 'h-8 w-8';
 
   return (
     <div
-      role={isSelectable || !desktopTier ? 'button' : undefined}
-      tabIndex={isSelectable || !desktopTier ? 0 : undefined}
-      onClick={handleCardClick}
+      role={isSelectable ? 'button' : undefined}
+      tabIndex={isSelectable ? 0 : undefined}
+      onClick={() => {
+        if (isSelectable) onSelect?.();
+      }}
       onKeyDown={(e) => {
-        if ((isSelectable || !desktopTier) && (e.key === 'Enter' || e.key === ' ')) {
+        if (isSelectable && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
-          handleCardClick();
+          onSelect?.();
         }
       }}
-      data-testid={desktopTier ? `desktop-seat-${player.seat}` : `mobile-seat-${player.seat}`}
+      style={{ width: `${widthPx}px` }}
+      data-testid={`desktop-seat-${player.seat}`}
       className={`paper-sheet relative flex items-center rounded-xl border text-left backdrop-blur-md transition ${
-        tierStyles
-          ? shortDesktop
-            ? tierStyles.shortCard
-            : tierStyles.card
-          : hideStandee
-            ? 'w-full gap-1.5 px-2 py-1.5 cursor-pointer'
-            : 'w-full gap-1.5 p-1.5 cursor-pointer'
+        compactHeight ? 'gap-1.5 px-1.5 py-1' : 'gap-2 p-1.5 lg:p-2'
       } ${borderClass}`}
     >
-      {!hideStandee && (
-        <StandeeFigure
-          standeeIndex={
-            player.avatarStandee ? player.avatarStandee - 1 : player.seat
-          }
-          alive={player.alive}
-          sizeClass={
-            tierStyles
-              ? shortDesktop
-                ? tierStyles.shortStandee
-                : tierStyles.standee
-              : 'h-9 w-9'
-          }
-        />
-      )}
+      <StandeeFigure
+        standeeIndex={
+          player.avatarStandee ? player.avatarStandee - 1 : player.seat
+        }
+        alive={player.alive}
+        sizeClass={standeeClass}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-1">
@@ -240,12 +382,16 @@ function SeatBadge({
             <span
               title={player.connected ? 'Connected' : 'Disconnected'}
               className={`h-2 w-2 shrink-0 rounded-full ${
-                player.connected ? 'bg-emerald-400' : 'bg-moon-dim/60'
+                !player.alive
+                  ? 'bg-seal-crimson'
+                  : player.connected
+                    ? 'bg-emerald-400'
+                    : 'bg-moon-dim/60'
               }`}
             />
             <span
               className={`truncate font-bold text-moon-cream ${
-                tierStyles ? tierStyles.name : 'text-xs'
+                compactHeight ? 'text-[11px]' : 'text-xs lg:text-[13px]'
               }`}
             >
               {player.name}
@@ -253,22 +399,17 @@ function SeatBadge({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <span
-              className={`text-[0.58rem] text-moon-dim ${
-                desktopTier ? 'hidden lg:inline' : ''
-              }`}
-            >
+            {isHost && (
+              <HostCrownIcon className="h-3 w-3 shrink-0 text-gold-bright" />
+            )}
+            <span className="hidden font-mono text-[0.58rem] text-moon-dim lg:inline">
               #{player.seat + 1}
             </span>
             {onOpenNotes && (
               <button
                 type="button"
                 aria-label={`Notes and guess for ${player.name}`}
-                data-testid={
-                  desktopTier
-                    ? `desktop-seat-notes-btn-${player.seat}`
-                    : `mobile-seat-notes-btn-${player.seat}`
-                }
+                data-testid={`desktop-seat-notes-btn-${player.seat}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenNotes();
@@ -287,114 +428,86 @@ function SeatBadge({
           </div>
         </div>
 
-        <div className="mt-1 flex flex-wrap items-center gap-1 text-[0.6rem]">
+        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[0.6rem]">
           {!player.alive && (
-            <span className="rounded bg-seal-crimson/40 px-1.5 py-0.5 font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
+            <span className="rounded bg-seal-crimson/40 px-1 py-px font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
               Fallen
             </span>
           )}
-          {isSelf && (
-            <span className="rounded border border-gold-seal/50 bg-gold-seal/20 px-1 py-0.5 font-semibold text-gold-bright">
-              You
-            </span>
-          )}
-          {isHost && (
-            <span className="rounded border border-night-rim/70 bg-night-mist/70 px-1 py-0.5 text-moon-cream">
-              Host
-            </span>
-          )}
-
-          {/* Shuriken Honor token count with pop animation on gain */}
           <motion.span
             key={player.tokenCount}
             initial={{ scale: 1.35 }}
             animate={{ scale: 1 }}
             transition={{ duration: 0.25 }}
             title="Honor tokens"
-            className="inline-flex items-center gap-0.5 rounded border border-gold-seal/40 bg-night-deep/65 px-1.5 py-0.5 font-bold text-gold-bright"
+            className="inline-flex items-center gap-0.5 rounded border border-gold-seal/40 bg-night-deep/65 px-1 py-px font-bold text-gold-bright"
           >
-            <ShurikenTokenIcon className="h-3 w-3" />
+            <ShurikenTokenIcon className="h-2.5 w-2.5" />
             {player.tokenCount}
           </motion.span>
 
           {player.revealedHouse && (
             <span
-              className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 font-semibold ${houseBadgeClass(player.revealedHouse)}`}
+              className={`inline-flex items-center gap-0.5 rounded border px-1 py-px font-semibold ${houseBadgeClass(player.revealedHouse)}`}
             >
               <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
               {formatHouse(player.revealedHouse)}
             </span>
           )}
 
-          {notes?.guess && !desktopTier && (
-            <span
-              className={`rounded border px-1 py-0.5 font-bold ${guessBadgeClass(notes.guess)}`}
-            >
-              {formatGuessLabel(notes.guess)}
-            </span>
-          )}
+          {player.playedCards.map((c) => {
+            const style = CATEGORY_STYLES[c.category];
+            return (
+              <span
+                key={c.id}
+                title={formatCardLabel(c)}
+                className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[0.55rem] font-semibold ${style.badge}`}
+              >
+                <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
+                {c.initiative !== null ? `#${c.initiative}` : c.name}
+              </span>
+            );
+          })}
 
           {player.finalScore !== null && (
-            <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 font-bold text-emerald-100">
+            <span className="rounded bg-emerald-500/25 px-1.5 py-px font-bold text-emerald-100">
               {player.finalScore} pts
             </span>
           )}
         </div>
 
-        {player.playedCards.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-1">
-            {player.playedCards.map((c) => {
-              const style = CATEGORY_STYLES[c.category];
-              return (
-                <span
-                  key={c.id}
-                  className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[0.56rem] font-semibold ${style.badge}`}
-                >
-                  <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
-                  {formatCardLabel(c)}
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Inline seat notes on md+ ONLY when there is private intel or a guess tag (zero space otherwise!) */}
+        {/* Inline seat notes ONLY when there is private intel or a guess tag */}
         {showInlineDesktopNotes && notes && (
           <div
             data-testid={`desktop-seat-notes-${player.seat}`}
-            className="mt-1 space-y-0.5 border-t border-night-rim/45 pt-1 text-[0.58rem] leading-tight"
+            className="mt-0.5 space-y-0.5 border-t border-night-rim/45 pt-0.5 text-[0.56rem] leading-tight"
           >
             {notes.guess && (
               <div className="flex items-center gap-1">
                 <span
-                  className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 font-bold ${guessBadgeClass(notes.guess)}`}
+                  className={`inline-flex items-center gap-0.5 rounded border px-1 py-px font-bold ${guessBadgeClass(notes.guess)}`}
                 >
                   <HouseIcon house={notes.guess} className="h-2.5 w-2.5" />
                   {formatGuessLabel(notes.guess)}
                 </span>
               </div>
             )}
-            {notes.privateNotes.slice(0, 2).map((item) => (
+            {notes.privateNotes.slice(0, compactHeight ? 1 : 2).map((item) => (
               <div
                 key={item.id}
                 className="flex flex-wrap items-center gap-1 text-moon-cream"
               >
-                <span className="rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.48rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                <span className="rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.46rem] font-extrabold uppercase tracking-wider text-gold-bright">
                   Private
                 </span>
                 <span className="truncate font-semibold">{item.text}</span>
                 {item.staleAfterSwap && (
-                  <span className="rounded bg-seal-crimson/40 px-1 py-px text-[0.48rem] font-semibold text-moon-cream">
+                  <span className="rounded bg-seal-crimson/40 px-1 py-px text-[0.46rem] font-semibold text-moon-cream">
                     before swap
                   </span>
                 )}
               </div>
             ))}
-            {notes.privateNotes.length > 2 && (
-              <div className="text-[0.54rem] text-gold-bright">
-                +{notes.privateNotes.length - 2} more…
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -402,48 +515,97 @@ function SeatBadge({
   );
 }
 
+interface ComputedRingLayout {
+  seatW: number;
+  compactHeight: boolean;
+  seats: Array<{ player: PublicPlayerView; leftPx: number; topPx: number }>;
+  centerMaxW: number;
+  centerMaxH: number;
+}
+
 /**
- * Computes percentage (left%, top%) around an elliptical ring for 4..11 seats,
- * placing the viewer's own seat at the bottom center (90deg) when seated.
+ * Computes exact pixel positions for 4..11 seats around an elliptical ring inside (W x H),
+ * plus the largest centered prompt box (centerMaxW x centerMaxH) guaranteed NOT to overlap
+ * any seat card on any laptop/desktop aspect ratio (1024x768, 1280x720, 1366x768, 1536x720, 1920x1080).
  */
-function computeSeatRingPositions(
+function computePixelRingLayout(
   players: PublicPlayerView[],
   selfId: string | null,
-  shortViewport = false,
-): { player: PublicPlayerView; leftPct: number; topPct: number }[] {
+  containerW: number,
+  containerH: number,
+): ComputedRingLayout {
   const n = players.length;
-  if (n === 0) return [];
+  const tier = getDesktopSeatTier(n);
+  const compactHeight = containerH < 560 || (n >= 9 && containerH < 640);
+
+  const seatW =
+    tier === 'spacious'
+      ? Math.min(220, Math.max(145, Math.floor(containerW * 0.19)))
+      : tier === 'balanced'
+        ? Math.min(195, Math.max(132, Math.floor(containerW * 0.165)))
+        : Math.min(168, Math.max(122, Math.floor(containerW * 0.14)));
+
+  // Upper bound on rendered seat height (accounting for compact notes/badges)
+  const seatH = compactHeight ? 56 : tier === 'crowded' ? 72 : 80;
+  const padX = 10;
+  const padY = 6;
+
+  const rx = Math.max(90, containerW / 2 - seatW / 2 - padX);
+  const ry = Math.max(90, containerH / 2 - seatH / 2 - padY);
+  const cx = containerW / 2;
+  const cy = containerH / 2;
 
   const selfIdx = selfId ? players.findIndex((p) => p.id === selfId) : -1;
   const offset = selfIdx >= 0 ? selfIdx : 0;
 
-  const rx = n <= 5 ? 37.5 : n <= 8 ? 39.5 : 41.5;
-  const ry = shortViewport
-    ? n <= 5
-      ? 42
-      : n <= 8
-        ? 43.5
-        : 44.5
-    : n <= 5
-      ? 41
-      : n <= 8
-        ? 42
-        : 43;
-
-  return players.map((player, i) => {
+  const seats = players.map((player, i) => {
     const rel = (i - offset + n) % n;
-    const angle = Math.PI / 2 + (rel / n) * Math.PI * 2;
-    const leftPct = 50 + rx * Math.cos(angle);
-    const topPct = 50 + ry * Math.sin(angle);
-    return { player, leftPct, topPct };
+    const angle = Math.PI / 2 + (rel / Math.max(1, n)) * Math.PI * 2;
+    return {
+      player,
+      leftPx: cx + rx * Math.cos(angle),
+      topPx: cy + ry * Math.sin(angle),
+    };
   });
+
+  // Start with the clear inner box between top/bottom and left/right seats, then trim against diagonal seats
+  const gap = 10;
+  let maxHalfW = Math.min(310, Math.max(165, rx - seatW / 2 - gap));
+  let maxHalfH = Math.min(285, Math.max(140, ry - seatH / 2 - gap));
+
+  // Trim horizontally or vertically against every seat so zero corners ever touch
+  for (const s of seats) {
+    const dx = Math.abs(s.leftPx - cx);
+    const dy = Math.abs(s.topPx - cy);
+    const neededX = dx - seatW / 2 - gap;
+    const neededY = dy - seatH / 2 - gap;
+    // If this seat intrudes into BOTH horizontal and vertical bands of the current box, trim the tighter axis
+    if (neededX < maxHalfW && neededY < maxHalfH) {
+      // Favor keeping vertical space when horizontal space is plentiful (wide screens like 1536x720)
+      if (neededX >= 155 && (containerW / Math.max(1, containerH) > 1.5 || neededX >= neededY)) {
+        maxHalfW = Math.max(150, neededX);
+      } else if (neededY >= 120) {
+        maxHalfH = Math.max(120, neededY);
+      } else if (neededX >= 140) {
+        maxHalfW = Math.max(140, neededX);
+      }
+    }
+  }
+
+  return {
+    seatW,
+    compactHeight,
+    seats,
+    centerMaxW: Math.round(maxHalfW * 2),
+    centerMaxH: Math.round(maxHalfH * 2),
+  };
 }
 
 export function SeatTable({
   players,
   selfId,
   hostId,
-  isMyTurn = false,
+  focusMode = false,
   activeActorId = null,
   highlightedTargetIds = [],
   selectableTargetIds = [],
@@ -453,31 +615,83 @@ export function SeatTable({
   onOpenSeatNotes,
   centerContent,
 }: SeatTableProps) {
-  const isShortViewport = useMediaQuery('(max-height: 819px)');
+  const isPhone = useMediaQuery('(max-width: 767px)');
+  const isNarrowPhone = useMediaQuery('(max-width: 399px)');
+  const isTightPhoneHeight = useMediaQuery('(max-height: 660px)');
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>(() => {
+    if (typeof window === 'undefined') return { w: 1000, h: 560 };
+    return {
+      w: Math.max(320, window.innerWidth >= 1024 ? window.innerWidth - 270 : window.innerWidth),
+      h: Math.max(360, window.innerHeight - 170),
+    };
+  });
+
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const highlightedSet = new Set(highlightedTargetIds);
   const selectableSet = new Set(selectableTargetIds);
   const selectedSet = new Set(selectedTargetIds);
-  const ringSeats = computeSeatRingPositions(players, selfId, isShortViewport);
-  const desktopTier = getDesktopSeatTier(players.length);
 
-  const dropPhoneStandees = players.length > 8;
+  const ringLayout = computePixelRingLayout(players, selfId, size.w, size.h);
+
+  // Phone seat columns: 2 cols below 400px for <=8 players; 3 cols for 9-11 players or >=400px
+  const phoneUseTwoCols = isNarrowPhone && players.length <= 8;
+  const phoneUltraCompact = players.length >= 9 || (isTightPhoneHeight && players.length >= 7);
+
+  // Focus mode hides seat grid on phones AND hides seat ring on tablet / mid-width laptops (768-1279px)
+  if (focusMode) {
+    return (
+      <div
+        ref={containerRef}
+        data-testid="seat-table-container"
+        data-focus-mode="true"
+        className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-1.5 md:items-center md:justify-center md:px-4 md:py-2"
+      >
+        <div
+          data-testid="table-center-panel"
+          className="mx-auto flex h-full min-h-0 w-full max-w-2xl flex-1 flex-col overflow-hidden"
+        >
+          {centerContent}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
+      ref={containerRef}
       data-testid="seat-table-container"
-      className={`relative z-10 flex min-h-0 flex-1 flex-col px-2 py-1.5 md:block md:overflow-hidden md:p-0 ${
-        isMyTurn ? 'overflow-hidden' : ''
-      }`}
+      data-focus-mode="false"
+      className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-1.5 md:block md:p-0"
     >
-      {/* Phone layout (< md): hidden during focus mode (isMyTurn); full 3-col grid with ZERO inner scrollbar when waiting */}
-      {!isMyTurn && (
+      {/* Phone waiting layout (< md): readable full-width names, zero inner scrollbar, fits 100dvh */}
+      {isPhone && (
         <div
           data-testid="phone-seat-grid"
-          data-compact={dropPhoneStandees ? 'no-standee' : 'full'}
-          className="mb-2 grid shrink-0 grid-cols-3 gap-1.5 md:hidden"
+          data-compact={phoneUltraCompact ? 'ultra' : 'standard'}
+          className={`mb-1.5 grid shrink-0 gap-1.5 md:hidden ${
+            phoneUseTwoCols ? 'grid-cols-2' : 'grid-cols-3'
+          }`}
         >
           {players.map((p) => (
-            <SeatBadge
+            <PhoneSeatChip
               key={p.id}
               player={p}
               isSelf={p.id === selfId}
@@ -487,7 +701,7 @@ export function SeatTable({
               isSelectable={selectableSet.has(p.id)}
               isSelected={selectedSet.has(p.id)}
               notes={notesByPlayerId[p.id]}
-              hideStandee={dropPhoneStandees}
+              ultraCompact={phoneUltraCompact}
               onSelect={() => onSelectSeat?.(p.id)}
               onOpenNotes={() => onOpenSeatNotes?.(p.id)}
             />
@@ -495,55 +709,62 @@ export function SeatTable({
         </div>
       )}
 
-      {/* Tablet / Laptop / Desktop layout (md+): dynamically scaled elliptical seat ring */}
-      <div
-        data-testid="desktop-seat-ring"
-        className="pointer-events-none hidden md:absolute md:inset-0 md:block"
-      >
-        {/* Subtle decorative cut-paper table ring */}
+      {/* Tablet / Laptop / Desktop layout (md+): pixel-exact non-overlapping elliptical seat ring */}
+      {!isPhone && (
         <div
-          aria-hidden="true"
-          className="absolute left-1/2 top-1/2 h-[74%] w-[78%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-gold-seal/25 bg-night-deep/25 shadow-inner"
-        />
-
-        {/* Percentage-positioned seats for 4-11 players */}
-        {ringSeats.map(({ player, leftPct, topPct }) => (
+          data-testid="desktop-seat-ring"
+          className="pointer-events-none absolute inset-0"
+        >
           <div
-            key={player.id}
-            style={{
-              left: `${leftPct.toFixed(2)}%`,
-              top: `${topPct.toFixed(2)}%`,
-            }}
-            className="pointer-events-auto absolute z-10 -translate-x-1/2 -translate-y-1/2"
-          >
-            <SeatBadge
-              player={player}
-              isSelf={player.id === selfId}
-              isHost={player.id === hostId}
-              isActor={player.id === activeActorId}
-              isTargeted={highlightedSet.has(player.id)}
-              isSelectable={selectableSet.has(player.id)}
-              isSelected={selectedSet.has(player.id)}
-              notes={notesByPlayerId[player.id]}
-              onSelect={() => onSelectSeat?.(player.id)}
-              onOpenNotes={() => onOpenSeatNotes?.(player.id)}
-              desktopTier={desktopTier}
-              shortDesktop={isShortViewport}
-            />
-          </div>
-        ))}
-      </div>
+            aria-hidden="true"
+            className="absolute left-1/2 top-1/2 h-[74%] w-[78%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-gold-seal/25 bg-night-deep/25 shadow-inner"
+          />
 
-      {/* Single mounted Center Action Panel: fills all height in phone focus mode, centered inside ring on md+ */}
+          {ringLayout.seats.map(({ player, leftPx, topPx }) => (
+            <div
+              key={player.id}
+              style={{
+                left: `${Math.round(leftPx)}px`,
+                top: `${Math.round(topPx)}px`,
+              }}
+              className="pointer-events-auto absolute z-10 -translate-x-1/2 -translate-y-1/2"
+            >
+              <DesktopSeatBadge
+                player={player}
+                isSelf={player.id === selfId}
+                isHost={player.id === hostId}
+                isActor={player.id === activeActorId}
+                isTargeted={highlightedSet.has(player.id)}
+                isSelectable={selectableSet.has(player.id)}
+                isSelected={selectedSet.has(player.id)}
+                notes={notesByPlayerId[player.id]}
+                widthPx={ringLayout.seatW}
+                compactHeight={ringLayout.compactHeight}
+                onSelect={() => onSelectSeat?.(player.id)}
+                onOpenNotes={() => onOpenSeatNotes?.(player.id)}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Center Action Panel */}
       <div
         data-testid="table-center-panel"
-        className={`mx-auto flex w-full max-w-xl flex-col md:absolute md:left-1/2 md:top-1/2 md:z-20 md:max-w-none md:-translate-x-1/2 md:-translate-y-1/2 md:px-1 md:pb-0 ${
-          isMyTurn ? 'min-h-0 flex-1 md:flex-initial' : 'pb-2'
-        } ${
-          isShortViewport
-            ? DESKTOP_TIER_STYLES[desktopTier].shortCenterBox
-            : DESKTOP_TIER_STYLES[desktopTier].centerBox
-        }`}
+        style={
+          !isPhone
+            ? {
+                width: `${ringLayout.centerMaxW}px`,
+                height: `${ringLayout.centerMaxH}px`,
+                maxHeight: `${ringLayout.centerMaxH}px`,
+              }
+            : undefined
+        }
+        className={
+          isPhone
+            ? 'mx-auto flex min-h-0 w-full flex-1 flex-col justify-center overflow-hidden'
+            : 'absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden'
+        }
       >
         {centerContent}
       </div>

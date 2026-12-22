@@ -6,6 +6,7 @@ import type {
   PublicPlayerView,
 } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
+import { isSystemNoiseLog } from '../lib/log-format.js';
 import { formatCardLabel, formatHouse } from '../lib/theme.js';
 
 interface IntelDrawerProps {
@@ -105,6 +106,7 @@ export function IntelDrawer({
 }: IntelDrawerProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
   const [activeTab, setActiveTab] = useState<'events' | 'intel'>(initialTab);
+  const [showAllLog, setShowAllLog] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const dragStartYRef = useRef<number | null>(null);
 
@@ -153,35 +155,54 @@ export function IntelDrawer({
     </section>
   );
 
+  const visibleLog = showAllLog ? log : log.filter((e) => !isSystemNoiseLog(e));
+
   const renderEventsList = () => (
     <section>
-      <h3 className="text-xs font-bold uppercase tracking-wider text-moon-dim">
-        Table Log
-      </h3>
-      <ul className="mt-2 space-y-1.5">
-        {[...log].reverse().map((entry) => (
-          <li
-            key={entry.id}
-            className={`rounded-lg px-2.5 py-1.5 text-xs ${
-              entry.isPrivate
-                ? 'border border-gold-seal/45 bg-night-slate/90 text-moon-cream'
-                : 'border border-night-rim/35 bg-night-deep/55 text-moon-muted'
-            }`}
-          >
-            {entry.round > 0 && (
-              <span className="mr-1.5 rounded bg-night-indigo/90 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-moon-dim">
-                R{entry.round}
-              </span>
-            )}
-            {entry.isPrivate && (
-              <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase text-gold-bright">
-                Private
-              </span>
-            )}
-            {entry.text}
-          </li>
-        ))}
-      </ul>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-moon-dim">
+          Table Log
+        </h3>
+        <button
+          type="button"
+          data-testid="log-show-all-toggle"
+          aria-pressed={showAllLog}
+          onClick={() => setShowAllLog((v) => !v)}
+          className={`px-2 py-0.5 text-[0.62rem] ${showAllLog ? 'btn-seal' : 'btn-tab'}`}
+        >
+          {showAllLog ? 'Showing all' : 'Show all'}
+        </button>
+      </div>
+      {visibleLog.length === 0 ? (
+        <p className="mt-2 text-xs text-moon-dim">
+          No actions logged yet.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1.5">
+          {[...visibleLog].reverse().map((entry) => (
+            <li
+              key={entry.id}
+              className={`rounded-lg px-2.5 py-1.5 text-xs ${
+                entry.isPrivate
+                  ? 'border border-gold-seal/45 bg-night-slate/90 text-moon-cream'
+                  : 'border border-night-rim/35 bg-night-deep/55 text-moon-muted'
+              }`}
+            >
+              {entry.round > 0 && (
+                <span className="mr-1.5 rounded bg-night-indigo/90 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-moon-dim">
+                  R{entry.round}
+                </span>
+              )}
+              {entry.isPrivate && (
+                <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase text-gold-bright">
+                  Private
+                </span>
+              )}
+              {entry.text}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 

@@ -119,6 +119,11 @@ export function formatHouse(card: HouseCard): string {
   return `${card.house === 'LOTUS' ? 'Lotus' : 'Crane'} #${card.rank}`;
 }
 
+export function formatHouseWords(card: HouseCard): string {
+  if (card.house === 'RONIN') return 'the Ronin';
+  return `House ${card.house === 'LOTUS' ? 'Lotus' : 'Crane'}, rank ${card.rank}`;
+}
+
 export function houseBadgeClass(card: HouseCard): string {
   if (card.house === 'LOTUS') {
     return 'bg-sky-500/25 text-sky-100 border-sky-400/60';
@@ -180,6 +185,35 @@ export function phaseTitle(phase: GamePhase): string {
       return 'Dawn · Honor Scoring';
     case 'GAME_OVER':
       return 'Match Complete';
+  }
+}
+
+export function shortPhaseTitle(phase: GamePhase): string {
+  switch (phase) {
+    case 'LOBBY':
+      return 'Lobby';
+    case 'HOUSE_VIEW':
+      return 'Secret House';
+    case 'DRAFT_PICK_1':
+      return 'Draft 1/2';
+    case 'DRAFT_PICK_2':
+      return 'Draft 2/2';
+    case 'NIGHT_SPY':
+      return 'Spy';
+    case 'NIGHT_MYSTIC':
+      return 'Mystic';
+    case 'NIGHT_TRICKSTER':
+      return 'Trickster';
+    case 'NIGHT_BLIND_ASSASSIN':
+      return 'Blind Assassin';
+    case 'NIGHT_SHINOBI':
+      return 'Shinobi';
+    case 'HOUSE_REVEAL':
+      return 'Dawn';
+    case 'SCORING':
+      return 'Honor';
+    case 'GAME_OVER':
+      return 'Game Over';
   }
 }
 

@@ -269,7 +269,7 @@ test.describe.serial('Edge Cases, Admin Console, and Player Settings E2E', () =>
       // 2. Player 1 creates a real room
       await p1.getByRole('button', { name: 'Create New Room' }).click();
       await expect(p1.getByText('Shinobi Seated')).toBeVisible({ timeout: 10_000 });
-      const roomCode = (await p1.locator('.font-brush.text-4xl').innerText()).trim();
+      const roomCode = (await p1.getByTestId('lobby-room-code').innerText()).trim();
 
       // 3. Same browser opening Home in a second tab sees "Active Game in Progress" with Return link
       const p1HomeTab = await openFreshPage(ctxs[0]!);
@@ -407,7 +407,7 @@ test.describe.serial('Edge Cases, Admin Console, and Player Settings E2E', () =>
       await playerPage.getByPlaceholder('e.g. Kenji').fill('StuckHost');
       await playerPage.getByRole('button', { name: 'Create New Room' }).click();
       await expect(playerPage.getByText('Shinobi Seated')).toBeVisible({ timeout: 8_000 });
-      const stuckCode = (await playerPage.locator('.font-brush.text-4xl').innerText()).trim();
+      const stuckCode = (await playerPage.getByTestId('lobby-room-code').innerText()).trim();
 
       // 2. Admin signs up as configured ADMIN_USERNAME ("admin_tester") and opens Admin Console
       const adminPage = await openFreshPage(adminCtx);
