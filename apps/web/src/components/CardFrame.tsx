@@ -35,8 +35,13 @@ interface NinjaCardFrameProps {
   customWidthPx?: number;
   selected?: boolean;
   disabled?: boolean;
+  /** Shows a subtle desktop hover hint ("Click to read") on cards outside prompts (e.g., hand tray) */
+  showReadHint?: boolean;
   onClick?: () => void;
   onExplain?: (card: NinjaCard) => void;
+  /** Desktop mouse hover / keyboard focus preview callbacks for prompt selection panels */
+  onPreviewStart?: () => void;
+  onPreviewEnd?: () => void;
 }
 
 export function NinjaCardFrame({
@@ -45,8 +50,11 @@ export function NinjaCardFrame({
   customWidthPx,
   selected = false,
   disabled = false,
+  showReadHint = false,
   onClick,
   onExplain,
+  onPreviewStart,
+  onPreviewEnd,
 }: NinjaCardFrameProps) {
   const style = CATEGORY_STYLES[card.category];
   const artBase = getCardArtBase(card.kind);
@@ -96,9 +104,6 @@ export function NinjaCardFrame({
     onClick?.();
   };
 
-  // When a card is narrower than 120px (or size === 'sm'), hide rules text on the card itself
-  const effectiveNarrow =
-    customWidthPx !== undefined ? customWidthPx < 120 : size === 'sm';
   const showCategoryLabel =
     customWidthPx !== undefined ? customWidthPx >= 150 : size === 'lg';
 
@@ -106,31 +111,26 @@ export function NinjaCardFrame({
     customWidthPx !== undefined
       ? customWidthPx < 115
         ? isLongName
-          ? 'text-[0.62rem] leading-[1.12]'
-          : 'text-[0.74rem] leading-[1.15]'
+          ? 'text-[0.62rem] leading-[1.1]'
+          : 'text-[0.74rem] leading-[1.12]'
         : customWidthPx < 145
           ? isLongName
-            ? 'text-[0.74rem] leading-[1.15]'
-            : 'text-[0.84rem] leading-[1.15]'
+            ? 'text-[0.74rem] leading-[1.12]'
+            : 'text-[0.84rem] leading-[1.12]'
           : isLongName
-            ? 'text-[0.88rem] leading-[1.18]'
-            : 'text-[0.98rem] leading-[1.18]'
+            ? 'text-[0.86rem] leading-[1.15]'
+            : 'text-[0.96rem] leading-[1.15]'
       : size === 'sm'
         ? isLongName
-          ? 'text-[0.6rem] leading-[1.12]'
-          : 'text-[0.72rem] leading-[1.15]'
+          ? 'text-[0.6rem] leading-[1.1]'
+          : 'text-[0.72rem] leading-[1.12]'
         : size === 'md'
           ? isLongName
-            ? 'text-[0.74rem] leading-[1.15]'
-            : 'text-[0.84rem] leading-[1.15]'
+            ? 'text-[0.74rem] leading-[1.12]'
+            : 'text-[0.84rem] leading-[1.12]'
           : isLongName
-            ? 'text-[0.9rem] leading-[1.18]'
-            : 'text-[1rem] leading-[1.18]';
-
-  const descSizeClass =
-    (customWidthPx !== undefined ? customWidthPx >= 150 : size === 'lg')
-      ? 'mt-1 line-clamp-3 text-[0.68rem] leading-snug text-moon-muted'
-      : 'mt-0.5 line-clamp-3 text-[0.58rem] leading-snug text-moon-muted';
+            ? 'text-[0.88rem] leading-[1.15]'
+            : 'text-[0.98rem] leading-[1.15]';
 
   return (
     <motion.div
@@ -143,7 +143,7 @@ export function NinjaCardFrame({
       data-card-size={size}
       data-selected={selected ? 'true' : 'false'}
       style={customWidthPx !== undefined ? { width: `${customWidthPx}px` } : undefined}
-      className={`relative aspect-[5/7] shrink-0 select-none overflow-hidden rounded-xl border-2 bg-night-deep shadow-[0_10px_22px_-4px_rgba(6,11,20,0.7)] ${
+      className={`group relative aspect-[5/7] shrink-0 select-none overflow-hidden rounded-xl border-2 bg-night-deep shadow-[0_10px_22px_-4px_rgba(6,11,20,0.7)] ${
         customWidthPx === undefined ? SIZE_CLASSES[size] : ''
       } ${
         selected
@@ -151,7 +151,7 @@ export function NinjaCardFrame({
           : style.border
       } ${disabled ? 'opacity-50' : ''}`}
     >
-      {/* Responsive cut-paper WebP art (never contains baked text) */}
+      {/* Full-bleed cut-paper WebP art (scaled slightly from top to keep corner marks cleanly out of frame) */}
       <img
         src={`${artBase}-640.webp`}
         srcSet={buildResponsiveSrcSet(artBase)}
@@ -159,10 +159,10 @@ export function NinjaCardFrame({
           customWidthPx !== undefined ? `${customWidthPx}px` : SIZE_ATTRS[size]
         }
         alt=""
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+        className="pointer-events-none absolute inset-0 h-full w-full scale-[1.16] origin-top-left object-cover object-top"
       />
 
-      {/* Clickable HTML overlay; bottom opaque strip covers bottom ~34% (and corner sparkle) */}
+      {/* Full-card clickable layer; art fills the center unobstructed */}
       <button
         type="button"
         disabled={disabled}
@@ -171,7 +171,19 @@ export function NinjaCardFrame({
         onPointerMove={handlePointerMove}
         onPointerUp={cancelLongPress}
         onPointerCancel={cancelLongPress}
-        onPointerLeave={cancelLongPress}
+        onPointerLeave={(e) => {
+          cancelLongPress();
+          if (e.pointerType === 'mouse') {
+            onPreviewEnd?.();
+          }
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') {
+            onPreviewStart?.();
+          }
+        }}
+        onFocus={() => onPreviewStart?.()}
+        onBlur={() => onPreviewEnd?.()}
         onContextMenu={(e) => {
           if (onExplain) {
             e.preventDefault();
@@ -179,11 +191,11 @@ export function NinjaCardFrame({
         }}
         className="relative flex h-full w-full flex-col justify-between text-left disabled:cursor-not-allowed"
       >
-        {/* Top-left phase badge (icon + initiative on narrow/sm/md; full category on lg), leaving top-right free for "?" */}
-        <div className="flex w-full items-start justify-start bg-gradient-to-b from-night-deep/80 via-night-deep/35 to-transparent p-1.5 pb-3 pr-10">
+        {/* Minimal top-left phase icon + initiative pill (translucent, never blocks center art) */}
+        <div className="flex w-full items-start justify-between gap-1 p-1.5">
           <span
             title={`${style.label}${card.initiative !== null ? ` #${card.initiative}` : ''}`}
-            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[0.6rem] font-bold uppercase tracking-wide backdrop-blur-[2px] ${style.badge}`}
+            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[0.58rem] font-bold uppercase tracking-wide backdrop-blur-[3px] ${style.badge}`}
           >
             <CategoryIcon category={card.category} className="h-3 w-3 shrink-0" />
             {showCategoryLabel && <span>{style.label}</span>}
@@ -193,42 +205,31 @@ export function NinjaCardFrame({
               </span>
             )}
           </span>
+
+          {showReadHint && (
+            <span
+              data-testid="card-hover-read-hint"
+              className="pointer-events-none hidden rounded-full border border-moon-cream/20 bg-night-deep/70 px-1.5 py-0.5 text-[0.54rem] font-semibold text-moon-cream opacity-0 backdrop-blur-xs transition-opacity duration-150 group-hover:opacity-100 md:inline-flex"
+            >
+              Click to read
+            </span>
+          )}
         </div>
 
-        {/* Bottom opaque cut-paper indigo ink strip covering bottom ~34% (fully covers corner sparkle) */}
+        {/* Slim bottom name band (<= 22% of card height) with soft dark gradient — art stays visible, no rules text */}
         <div
-          className={`mt-auto w-full border-t border-moon-cream/15 bg-night-indigo/95 px-1.5 pb-1.5 pt-1 ${
-            effectiveNarrow ? 'min-h-[34%]' : 'min-h-[36%]'
-          }`}
+          data-testid="card-name-band"
+          className="mt-auto flex max-h-[22%] w-full items-end bg-gradient-to-t from-night-deep/90 via-night-deep/55 to-transparent px-1.5 pb-1 pt-2"
         >
           <div
             data-testid="card-name"
             style={{ textWrap: 'balance' }}
-            className={`font-brush text-balance text-moon-cream ${nameSizeClass}`}
+            className={`font-brush w-full text-balance text-moon-cream drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] ${nameSizeClass}`}
           >
             {card.name}
           </div>
-          {!effectiveNarrow && <p className={descSizeClass}>{card.description}</p>}
         </div>
       </button>
-
-      {/* Tap-to-explain button: 44x44px hit target in top-right of art, 28px visible circle */}
-      {onExplain && (
-        <button
-          type="button"
-          data-testid="card-explain-btn"
-          aria-label={`Explain ${card.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onExplain(card);
-          }}
-          className="group absolute top-0 right-0 z-10 flex h-11 w-11 items-start justify-end p-1.5"
-        >
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-night-deep/90 text-sm font-extrabold text-gold-bright shadow-[0_2px_8px_rgba(6,11,20,0.8)] ring-1 ring-gold-seal/85 transition group-hover:bg-gold-seal group-hover:text-night-deep group-active:scale-95">
-            ?
-          </span>
-        </button>
-      )}
     </motion.div>
   );
 }
@@ -246,19 +247,22 @@ interface HouseCardFrameProps {
 export function HouseCardFrame({
   card,
   covered = false,
-  coveredLabel = 'Covered',
+  coveredLabel,
   size = 'md',
   customWidthPx,
   onClick,
 }: HouseCardFrameProps) {
   const showBack = covered || card === null;
   const artBase = showBack ? '/art/house-back' : getHouseArtBase(card);
+  const pillLabel = coveredLabel ?? (onClick ? 'Tap to reveal' : 'Hidden');
 
   return (
     <motion.button
       key={showBack ? 'back' : card.id}
       type="button"
       onClick={onClick}
+      data-house-card={showBack ? 'back' : card.id}
+      data-card-face={showBack ? 'down' : 'up'}
       initial={{ rotateY: 90, opacity: 0.7 }}
       animate={{ rotateY: 0, opacity: 1 }}
       transition={{ duration: 0.34, ease: 'easeOut' }}
@@ -274,41 +278,41 @@ export function HouseCardFrame({
           customWidthPx !== undefined ? `${customWidthPx}px` : SIZE_ATTRS[size]
         }
         alt=""
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+        className="pointer-events-none absolute inset-0 h-full w-full scale-[1.06] object-cover object-center"
       />
       <div className="relative flex h-full w-full flex-col justify-between text-center">
         {showBack ? (
-          <>
-            <div className="flex justify-center p-1.5">
-              <span className="rounded border border-night-rim bg-night-indigo/88 px-2 py-0.5 text-[0.58rem] font-bold uppercase tracking-widest text-moon-cream">
-                Secret House
-              </span>
-            </div>
-            <div className="mt-auto min-h-[28%] w-full border-t border-moon-cream/15 bg-night-indigo/95 px-2 py-2">
-              <div className="font-brush text-sm text-moon-cream">
-                {coveredLabel}
-              </div>
-              <span className="text-[0.58rem] text-moon-dim">
-                {onClick ? 'Tap to reveal' : 'Hidden'}
-              </span>
-            </div>
-          </>
+          /* Face-down House card: full art visible, single small translucent pill near the bottom */
+          <div className="mt-auto flex w-full justify-center pb-2.5">
+            <span
+              data-testid="house-back-pill"
+              className="rounded-full border border-moon-cream/20 bg-night-deep/65 px-3 py-1 text-[12px] font-semibold leading-none text-moon-cream shadow-sm backdrop-blur-xs"
+            >
+              {pillLabel}
+            </span>
+          </div>
         ) : (
           <>
-            <div className="flex justify-center p-1.5">
+            <div className="flex justify-start p-1.5">
               <span
-                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.58rem] font-bold uppercase tracking-wide backdrop-blur-xs ${houseBadgeClass(card)}`}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.58rem] font-bold uppercase tracking-wide backdrop-blur-[3px] ${houseBadgeClass(card)}`}
               >
                 <HouseIcon house={card.house} className="h-3 w-3" />
                 {card.house === 'RONIN' ? 'Neutral' : `House ${card.house}`}
               </span>
             </div>
-            {/* Opaque bottom strip covers bottom ~30% (and corner sparkle) */}
-            <div className="mt-auto min-h-[30%] w-full border-t border-moon-cream/15 bg-night-indigo/95 px-2 py-1.5">
-              <div className="font-brush text-base leading-tight text-moon-cream">
+            {/* Slim bottom name band (<= 22% height) with soft gradient — never an opaque slab */}
+            <div
+              data-testid="card-name-band"
+              className="mt-auto flex max-h-[22%] w-full flex-col justify-end bg-gradient-to-t from-night-deep/90 via-night-deep/55 to-transparent px-2 pb-1.5 pt-2"
+            >
+              <div
+                data-testid="card-name"
+                className="font-brush text-sm leading-tight text-moon-cream drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] sm:text-base"
+              >
                 {formatHouse(card)}
               </div>
-              <span className="text-[0.58rem] text-moon-muted">
+              <span className="text-[0.56rem] leading-tight text-moon-cream/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
                 {card.house === 'RONIN'
                   ? 'Survive to score'
                   : card.rank === 1

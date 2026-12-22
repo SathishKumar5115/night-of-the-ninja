@@ -360,21 +360,159 @@ test.describe('Part 2 F2 & F3: Card Readability (All Fonts) & 44px Hint Touch Ta
     });
   }
 
-  test('every card "?" explain button has at least a 44x44px hit area', async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 740 });
+  test('zero "?" badges, no rules text on card faces, and no opaque element covers > 25% of card art', async ({
+    page,
+  }) => {
+    const checkArtCoverage = async (label: string) => {
+      // Zero "?" explain badges anywhere
+      await expect(page.getByTestId('card-explain-btn')).toHaveCount(0);
+      // Zero rules <p> inside Ninja cards
+      await expect(page.locator('[data-card-kind] p')).toHaveCount(0);
+
+      const issues = await page.evaluate((ctxLabel) => {
+        const problems: string[] = [];
+        const cards = Array.from(
+          document.querySelectorAll('[data-card-kind], [data-house-card]'),
+        );
+        for (const card of cards) {
+          const cardRect = card.getBoundingClientRect();
+          if (cardRect.width <= 0 || cardRect.height <= 0) continue;
+          const cardArea = cardRect.width * cardRect.height;
+          const cardId =
+            card.getAttribute('data-card-kind') ??
+            card.getAttribute('data-house-card') ??
+            'card';
+
+          // Check slim name band <= 25% of card height (spec <= ~22%)
+          const band = card.querySelector('[data-testid="card-name-band"]');
+          if (band) {
+            const bandRect = band.getBoundingClientRect();
+            const heightPct = bandRect.height / cardRect.height;
+            if (heightPct > 0.25) {
+              problems.push(
+                `${ctxLabel}:${cardId} name band too tall (${Math.round(heightPct * 100)}%)`,
+              );
+            }
+          }
+
+          // Check no opaque descendant covers > 25% of the card art area
+          for (const el of Array.from(card.querySelectorAll('*'))) {
+            if (el.tagName === 'IMG' || el.tagName === 'SVG' || el.tagName === 'PATH') {
+              continue;
+            }
+            const style = window.getComputedStyle(el);
+            const bg = style.backgroundColor;
+            // Parse rgb(...) or rgba(..., a)
+            const match = /rgba?\(\s*\d+[\s,]+\d+[\s,]+\d+(?:[\s,/]+([\d.]+))?\s*\)/.exec(bg);
+            if (!match) continue;
+            const alpha = match[1] !== undefined ? Number(match[1]) : 1;
+            if (alpha < 0.85) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const coverage = (r.width * r.height) / cardArea;
+            if (coverage > 0.25) {
+              problems.push(
+                `${ctxLabel}:${cardId} opaque ${el.tagName} covers ${Math.round(coverage * 100)}% of art`,
+              );
+            }
+          }
+        }
+        return problems;
+      }, label);
+
+      expect(issues).toEqual([]);
+    };
+
+    // 1. All 39 Ninja cards in card gallery
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto('/?demo=card-gallery', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
+    await checkArtCoverage('card-gallery');
 
-    const buttons = page.getByTestId('card-explain-btn');
-    const count = await buttons.count();
-    expect(count).toBe(39);
-
-    for (let i = 0; i < count; i++) {
-      const box = await buttons.nth(i).boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
-      expect(box!.height).toBeGreaterThanOrEqual(44);
+    // 2. Draft, reaction, and hand tray (night-waiting)
+    for (const demo of ['draft', 'night-react', 'night-waiting'] as const) {
+      await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(250);
+      await checkArtCoverage(demo);
     }
+
+    // 3. Face-down House card: full art visible, single small "Tap to reveal" pill, no "SECRET HOUSE" box
+    await page.goto('/?demo=house-view', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await checkArtCoverage('house-face-up');
+    await page.locator('[data-house-card]').first().click();
+    await page.waitForTimeout(400);
+    await expect(page.locator('[data-card-face="down"]')).toBeVisible();
+    await expect(page.getByTestId('house-back-pill')).toHaveText('Tap to reveal');
+    await expect(page.getByText('Secret House', { exact: true })).toHaveCount(0);
+    await checkArtCoverage('house-face-down');
+  });
+
+  test('laptop hover/focus previews rules, single click selects (never confirms), X clears selection, hand tray opens explain sheet', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    // Draft: hover shows rules, mouse leave restores hint, keyboard focus shows rules, click selects, X clears
+    await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(280);
+
+    const info = page.getByTestId('selected-card-info');
+    await expect(info).toContainText('Select a card to read it');
+    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
+
+    const spyCard = page.locator('[data-testid="draft-card-row"] [data-card-kind="SPY"]');
+    const shapeCard = page.locator(
+      '[data-testid="draft-card-row"] [data-card-kind="SHAPESHIFTER"]',
+    );
+
+    // Hover Spy -> shows rules text without selecting
+    await spyCard.hover();
+    await expect(info).toContainText("Look at another player's HOUSE card.");
+    await expect(info).toHaveAttribute('data-has-selection', 'false');
+    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
+
+    // Move mouse away -> reverts to hint
+    await page.mouse.move(10, 10);
+    await expect(info).toContainText('Select a card to read it');
+
+    // Keyboard focus on Shapeshifter -> shows rules text
+    await shapeCard.locator('button').focus();
+    await expect(info).toContainText('secretly swap them around');
+    await shapeCard.locator('button').blur();
+    await expect(info).toContainText('Select a card to read it');
+
+    // Single click selects Spy (never confirms), button says "Keep Spy", X button is >= 44x44px
+    await spyCard.click();
+    await expect(spyCard).toHaveAttribute('data-selected', 'true');
+    await expect(info).toHaveAttribute('data-has-selection', 'true');
+    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Spy');
+
+    // Hovering another card while Spy is selected temporarily previews it, then moving off restores Spy
+    await shapeCard.hover();
+    await expect(info).toContainText('secretly swap them around');
+    await page.mouse.move(10, 10);
+    await expect(info).toContainText("Look at another player's HOUSE card.");
+
+    // Clicking X clears selection back to hint (and verifies >= 44x44px tap area)
+    const clearBtn = page.getByTestId('clear-card-selection-btn');
+    await expect(clearBtn).toBeVisible();
+    const clearBox = await clearBtn.boundingBox();
+    expect(clearBox).not.toBeNull();
+    expect(clearBox!.width).toBeGreaterThanOrEqual(44);
+    expect(clearBox!.height).toBeGreaterThanOrEqual(44);
+    await clearBtn.click();
+    await expect(spyCard).toHaveAttribute('data-selected', 'false');
+    await expect(info).toContainText('Select a card to read it');
+    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
+
+    // Hand tray (night-waiting): clicking any card opens its explain sheet
+    await page.goto('/?demo=night-waiting', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    const handCard = page.locator('[data-testid="hand-card-tray"] [data-card-kind]').first();
+    await expect(handCard.getByTestId('card-hover-read-hint')).toHaveText('Click to read');
+    await handCard.click();
+    await expect(page.getByTestId('card-explain-modal')).toBeVisible();
   });
 
   test('tablet landscape shows 240px side panel, Dawn recap dismisses and reopens from header', async ({
@@ -572,7 +710,7 @@ test.describe('Part 1 & 2: Phone Focus Mode (No Scroll Boxes), Select-to-Confirm
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
 
-    // 1. Draft: single tap selects & shows rules text; button says "Keep Spy"
+    // 1. Draft: single tap selects & shows rules text; tapping another card switches; X clears; button says "Keep Spy"
     await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
@@ -580,6 +718,14 @@ test.describe('Part 1 & 2: Phone Focus Mode (No Scroll Boxes), Select-to-Confirm
     await expect(page.getByTestId('selected-card-info')).toContainText("Look at another player's HOUSE card.");
     await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Spy');
     await expect(page.getByTestId('prompt-primary-btn')).toBeEnabled();
+    // Tap another card to switch selection
+    await page.locator('[data-testid="draft-card-row"] [data-card-kind="SHINOBI"]').click();
+    await expect(page.getByTestId('prompt-primary-btn')).toHaveText('Keep Shinobi');
+    // Tap X (44x44px) to clear selection
+    const clearBtn = page.getByTestId('clear-card-selection-btn');
+    await clearBtn.click();
+    await expect(page.getByTestId('selected-card-info')).toContainText('Select a card to read it');
+    await expect(page.getByTestId('prompt-primary-btn')).toBeDisabled();
 
     // 2. Night Declare: single tap selects & shows rules text; button says "Play Shapeshifter"
     await page.goto('/?demo=night-declare', { waitUntil: 'networkidle' });

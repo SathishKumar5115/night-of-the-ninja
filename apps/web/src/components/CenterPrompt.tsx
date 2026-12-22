@@ -125,13 +125,18 @@ function PhoneFitCardStage({
 
 /**
  * Single line-wrapped rules panel shown directly beneath offered cards whenever
- * the player selects a card (first tap inspects; second tap or confirm button commits).
+ * the player hovers/focuses or selects a card (first tap selects; second tap or button confirms).
+ * Includes a 44×44px clear ("X") button whenever a card is actively selected.
  */
 function SelectedCardInfo({
   card,
-  emptyHint = 'Tap a card to read its rules, then tap again or confirm below.',
+  hasSelection = false,
+  onClearSelection,
+  emptyHint = 'Select a card to read it',
 }: {
   card: NinjaCard | null;
+  hasSelection?: boolean;
+  onClearSelection?: () => void;
   emptyHint?: string;
 }) {
   if (!card) {
@@ -139,7 +144,8 @@ function SelectedCardInfo({
       <div
         data-testid="selected-card-info"
         data-has-selection="false"
-        className="relative mx-auto w-full shrink-0 rounded-lg border border-night-rim/45 bg-night-deep/65 px-2.5 py-1.5 text-center text-[0.68rem] leading-snug text-moon-muted"
+        data-preview-card=""
+        className="relative mx-auto w-full shrink-0 rounded-lg border border-night-rim/45 bg-night-deep/65 px-2.5 py-2 text-center text-[0.7rem] leading-snug text-moon-muted"
       >
         {emptyHint}
       </div>
@@ -149,24 +155,42 @@ function SelectedCardInfo({
   return (
     <div
       data-testid="selected-card-info"
-      data-has-selection="true"
-      className="paper-sheet relative mx-auto w-full shrink-0 rounded-lg border border-gold-seal/65 bg-night-deep/85 px-2.5 py-1.5 text-left"
+      data-has-selection={hasSelection ? 'true' : 'false'}
+      data-preview-card={card.kind}
+      className={`paper-sheet relative mx-auto flex w-full shrink-0 items-center justify-between gap-1 rounded-lg border bg-night-deep/85 pl-2.5 pr-1 py-1.5 text-left ${
+        hasSelection ? 'border-gold-seal/75' : 'border-night-rim/65'
+      }`}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-[0.72rem] font-bold text-gold-bright">
-        <CategoryIcon category={card.category} className="h-3.5 w-3.5 shrink-0" />
-        <span>{card.name}</span>
-        {card.initiative !== null && (
-          <span className="font-mono text-[0.66rem] text-moon-cream">
-            #{card.initiative}
+      <div className="min-w-0 flex-1 py-0.5 pr-1">
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.72rem] font-bold text-gold-bright">
+          <CategoryIcon category={card.category} className="h-3.5 w-3.5 shrink-0" />
+          <span>{card.name}</span>
+          {card.initiative !== null && (
+            <span className="font-mono text-[0.66rem] text-moon-cream">
+              #{card.initiative}
+            </span>
+          )}
+          <span className="text-[0.62rem] font-semibold uppercase tracking-wide text-moon-dim">
+            · {style.label}
           </span>
-        )}
-        <span className="text-[0.62rem] font-semibold uppercase tracking-wide text-moon-dim">
-          · {style.label}
-        </span>
+        </div>
+        <p className="mt-0.5 text-[0.7rem] leading-snug text-moon-cream">
+          {card.description}
+        </p>
       </div>
-      <p className="mt-0.5 text-[0.7rem] leading-snug text-moon-cream">
-        {card.description}
-      </p>
+      {hasSelection && onClearSelection && (
+        <button
+          type="button"
+          data-testid="clear-card-selection-btn"
+          aria-label="Clear selected card"
+          onClick={onClearSelection}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sm font-extrabold text-moon-muted transition hover:bg-night-slate/80 hover:text-moon-cream active:scale-95"
+        >
+          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-night-rim/70 bg-night-deep/80">
+            ✕
+          </span>
+        </button>
+      )}
     </div>
   );
 }
@@ -263,6 +287,7 @@ export function CenterPrompt({
   const isShortViewport = useMediaQuery('(max-height: 819px)');
   const desktopCardSize = isShortViewport ? 'md' : 'md';
   const [houseCovered, setHouseCovered] = useState(false);
+  const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [selectedDraftCardId, setSelectedDraftCardId] = useState<string | null>(null);
   const [selectedDeclareCardId, setSelectedDeclareCardId] = useState<string | null>(null);
   const [selectedReactCardId, setSelectedReactCardId] = useState<string | null>(null);
@@ -277,6 +302,7 @@ export function CenterPrompt({
   const submittedStepIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    setHoveredCardId(null);
     setSelectedDraftCardId(null);
     setSelectedDeclareCardId(null);
     setSelectedReactCardId(null);
@@ -573,7 +599,7 @@ export function CenterPrompt({
                   <HouseCardFrame
                     card={self.seenHouseCard}
                     covered={houseCovered}
-                    coveredLabel="Tap to Reveal"
+                    coveredLabel="Tap to reveal"
                     customWidthPx={cardW}
                     onClick={() => {
                       soundManager.play('house-flip');
@@ -595,7 +621,7 @@ export function CenterPrompt({
                 <HouseCardFrame
                   card={self.seenHouseCard}
                   covered={houseCovered}
-                  coveredLabel="Tap to Reveal"
+                  coveredLabel="Tap to reveal"
                   size={isShortViewport ? 'sm' : 'md'}
                   onClick={() => {
                     soundManager.play('house-flip');
@@ -663,6 +689,9 @@ export function CenterPrompt({
       const pack = self?.draftPack ?? [];
       const selectedCard =
         pack.find((c) => c.id === selectedDraftCardId) ?? null;
+      const hoveredCard =
+        pack.find((c) => c.id === hoveredCardId) ?? null;
+      const previewCard = hoveredCard ?? selectedCard;
 
       const handleDraftCardTap = (card: NinjaCard) => {
         if (isLocked) return;
@@ -721,6 +750,10 @@ export function CenterPrompt({
                         disabled={isLocked}
                         onClick={() => handleDraftCardTap(card)}
                         onExplain={onExplainCard}
+                        onPreviewStart={() => setHoveredCardId(card.id)}
+                        onPreviewEnd={() =>
+                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                        }
                       />
                     ))
                   }
@@ -733,17 +766,24 @@ export function CenterPrompt({
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ duration: 0.28, ease: 'easeOut' }}
                     data-testid="draft-card-row"
-                    className="flex flex-wrap items-center justify-center gap-2 py-0.5"
+                    className="flex flex-nowrap items-center justify-center gap-2 py-0.5"
                   >
                     {pack.map((card) => (
                       <NinjaCardFrame
                         key={card.id}
                         card={card}
                         size={desktopCardSize}
+                        customWidthPx={
+                          pack.length >= 3 && isShortViewport ? 108 : undefined
+                        }
                         selected={selectedDraftCardId === card.id}
                         disabled={isLocked}
                         onClick={() => handleDraftCardTap(card)}
                         onExplain={onExplainCard}
+                        onPreviewStart={() => setHoveredCardId(card.id)}
+                        onPreviewEnd={() =>
+                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                        }
                       />
                     ))}
                   </motion.div>
@@ -772,11 +812,16 @@ export function CenterPrompt({
               )}
 
               <SelectedCardInfo
-                card={selectedCard}
+                card={previewCard}
+                hasSelection={selectedCard !== null}
+                onClearSelection={() => {
+                  setSelectedDraftCardId(null);
+                  setHoveredCardId(null);
+                }}
                 emptyHint={
                   self.hand.length > 0 && isPhone
-                    ? `First keep: ${self.hand[0]!.name}. Tap a card to read & select.`
-                    : 'Tap a card to read its rules, then tap again or confirm below.'
+                    ? `First keep: ${self.hand[0]!.name}. Select a card to read it`
+                    : 'Select a card to read it'
                 }
               />
 
@@ -847,6 +892,9 @@ export function CenterPrompt({
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const selectedCard =
         matchingCards.find((c) => c.id === selectedDeclareCardId) ?? null;
+      const hoveredCard =
+        matchingCards.find((c) => c.id === hoveredCardId) ?? null;
+      const previewCard = hoveredCard ?? selectedCard;
 
       const handleDeclareCardTap = (card: NinjaCard) => {
         if (isLocked) return;
@@ -920,6 +968,10 @@ export function CenterPrompt({
                             disabled={isLocked}
                             onClick={() => handleDeclareCardTap(card)}
                             onExplain={onExplainCard}
+                            onPreviewStart={() => setHoveredCardId(card.id)}
+                            onPreviewEnd={() =>
+                              setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                            }
                           />
                         ))
                       }
@@ -939,6 +991,10 @@ export function CenterPrompt({
                             disabled={isLocked}
                             onClick={() => handleDeclareCardTap(card)}
                             onExplain={onExplainCard}
+                            onPreviewStart={() => setHoveredCardId(card.id)}
+                            onPreviewEnd={() =>
+                              setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                            }
                           />
                         ))}
                       </div>
@@ -946,8 +1002,12 @@ export function CenterPrompt({
                   )}
 
                   <SelectedCardInfo
-                    card={selectedCard}
-                    emptyHint="Tap a card to read its rules, or tap Pass to bluff."
+                    card={previewCard}
+                    hasSelection={selectedCard !== null}
+                    onClearSelection={() => {
+                      setSelectedDeclareCardId(null);
+                      setHoveredCardId(null);
+                    }}
                   />
                 </>
               ) : (
@@ -1100,6 +1160,9 @@ export function CenterPrompt({
       );
       const selectedCard =
         reactCards.find((c) => c.id === selectedReactCardId) ?? null;
+      const hoveredCard =
+        reactCards.find((c) => c.id === hoveredCardId) ?? null;
+      const previewCard = hoveredCard ?? selectedCard;
 
       const handleReactCardTap = (card: NinjaCard) => {
         if (isLocked) return;
@@ -1151,6 +1214,10 @@ export function CenterPrompt({
                         disabled={isLocked}
                         onClick={() => handleReactCardTap(card)}
                         onExplain={onExplainCard}
+                        onPreviewStart={() => setHoveredCardId(card.id)}
+                        onPreviewEnd={() =>
+                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                        }
                       />
                     ))
                   }
@@ -1170,6 +1237,10 @@ export function CenterPrompt({
                         disabled={isLocked}
                         onClick={() => handleReactCardTap(card)}
                         onExplain={onExplainCard}
+                        onPreviewStart={() => setHoveredCardId(card.id)}
+                        onPreviewEnd={() =>
+                          setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                        }
                       />
                     ))}
                   </div>
@@ -1177,8 +1248,12 @@ export function CenterPrompt({
               )}
 
               <SelectedCardInfo
-                card={selectedCard}
-                emptyHint="Tap a reaction card to inspect it, then confirm below."
+                card={previewCard}
+                hasSelection={selectedCard !== null}
+                onClearSelection={() => {
+                  setSelectedReactCardId(null);
+                  setHoveredCardId(null);
+                }}
               />
             </>
           ) : (
@@ -1464,6 +1539,9 @@ export function CenterPrompt({
     if (prompt.kind === 'GRAVE_DIGGER_PICK') {
       const selectedCard =
         prompt.offeredCards.find((c) => c.id === gdSelectedCardId) ?? null;
+      const hoveredCard =
+        prompt.offeredCards.find((c) => c.id === hoveredCardId) ?? null;
+      const previewCard = hoveredCard ?? selectedCard;
       const canPlayNow =
         selectedCard !== null &&
         prompt.immediatelyPlayableCardIds.includes(selectedCard.id);
@@ -1514,6 +1592,10 @@ export function CenterPrompt({
                     disabled={isLocked}
                     onClick={() => handleGdCardTap(card)}
                     onExplain={onExplainCard}
+                    onPreviewStart={() => setHoveredCardId(card.id)}
+                    onPreviewEnd={() =>
+                      setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                    }
                   />
                 ))
               }
@@ -1533,6 +1615,10 @@ export function CenterPrompt({
                     disabled={isLocked}
                     onClick={() => handleGdCardTap(card)}
                     onExplain={onExplainCard}
+                    onPreviewStart={() => setHoveredCardId(card.id)}
+                    onPreviewEnd={() =>
+                      setHoveredCardId((cur) => (cur === card.id ? null : cur))
+                    }
                   />
                 ))}
               </div>
@@ -1540,8 +1626,12 @@ export function CenterPrompt({
           )}
 
           <SelectedCardInfo
-            card={selectedCard}
-            emptyHint="Tap a discarded card to read its rules, then play now or keep."
+            card={previewCard}
+            hasSelection={selectedCard !== null}
+            onClearSelection={() => {
+              setGdSelectedCardId(null);
+              setHoveredCardId(null);
+            }}
           />
 
           <div

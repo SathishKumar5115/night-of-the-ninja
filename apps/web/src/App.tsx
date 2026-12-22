@@ -182,7 +182,7 @@ export function App() {
             Ninja Card Gallery (All 13 Cards)
           </h1>
           <p className="text-xs text-moon-muted">
-            Rendered at sm, md, and lg to verify full card names and 44×44px hint targets.
+            Rendered at sm, md, and lg to verify full card names and unobstructed art.
           </p>
         </header>
         {(['sm', 'md', 'lg'] as const).map((sz) => (

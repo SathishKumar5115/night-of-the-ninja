@@ -132,9 +132,9 @@ export function GuidebookModal({
                         srcSet={buildResponsiveSrcSet(artBase)}
                         sizes="80px"
                         alt=""
-                        className="h-full w-full object-cover"
+                        className="h-full w-full scale-[1.08] object-cover object-top"
                       />
-                      <div className="absolute inset-x-0 bottom-0 h-[30%] bg-night-indigo/95" />
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[16%] bg-gradient-to-t from-night-deep/65 to-transparent" />
                     </div>
 
                     <div className="min-w-0 flex-1">

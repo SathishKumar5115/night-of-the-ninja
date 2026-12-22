@@ -907,6 +907,7 @@ export function GameTable({
                     key={card.id}
                     card={card}
                     size="sm"
+                    showReadHint
                     onClick={() => setExplainCard(card)}
                     onExplain={setExplainCard}
                   />
