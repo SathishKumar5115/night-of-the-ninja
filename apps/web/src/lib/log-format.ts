@@ -36,6 +36,7 @@ export function isDawnRecapLog(entry: PublicLogEntry): boolean {
   const t = entry.text;
   if (
     t.includes('was killed') ||
+    t.includes('killed themselves') ||
     t.includes('(Judge) killed') ||
     t.includes('revealed Mirror Monk!') ||
     t.includes('revealed Martyr!') ||
@@ -53,12 +54,13 @@ export function isDawnRecapLog(entry: PublicLogEntry): boolean {
 }
 
 /**
- * Returns true for kill / reflection / martyr log entries that trigger a brief kill moment card.
+ * Returns true for kill / self-kill / reflection / martyr log entries that trigger a brief kill moment card.
  */
 export function isKillLog(entry: PublicLogEntry): boolean {
   const t = entry.text;
   return (
     t.includes('was killed') ||
+    t.includes('killed themselves') ||
     t.includes('(Judge) killed') ||
     t.includes('revealed Mirror Monk!') ||
     t.includes('revealed Martyr!')
@@ -72,6 +74,7 @@ export function classifyLogTone(entry: PublicLogEntry): LogEventTone {
   const t = entry.text;
   if (
     t.includes('was killed') ||
+    t.includes('killed themselves') ||
     t.includes('(Judge) killed') ||
     t.includes('revealed Mirror Monk!') ||
     t.includes('revealed Martyr!')
@@ -187,26 +190,11 @@ export function formatCompactLog(entry: PublicLogEntry): string {
 }
 
 /**
- * Classifies high-signal events (Kills and Honor ONLY) into queued 4-second toasts.
+ * Classifies Honor events into queued 4-second top toasts.
+ * Eliminations show ONLY as the single center Kill Moment card (never a duplicate top banner).
  */
 export function classifyToastEvent(entry: PublicLogEntry): ToastNotice | null {
   const t = entry.text;
-
-  // Kills (including Judge, Shinobi, Blind Assassin, Mirror Monk, Martyr)
-  if (
-    t.includes('was killed') ||
-    t.includes('(Judge) killed') ||
-    t.includes('revealed Mirror Monk!') ||
-    t.includes('revealed Martyr!')
-  ) {
-    return {
-      id: entry.id,
-      kind: 'KILL',
-      label: 'Elimination',
-      text: formatCompactLog(entry),
-      isPrivate: entry.isPrivate,
-    };
-  }
 
   // Honor gained (private draw or public award summary)
   if (

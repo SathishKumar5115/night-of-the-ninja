@@ -1,13 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import type {
   GameAction,
+  GamePhase,
   HouseCard,
   NinjaCard,
   NinjaCardKind,
   PlayerGameView,
   PlayerKnowledgeEntry,
+  PublicLogEntry,
   PublicPlayerView,
+  RoundSummary,
 } from '@notn/shared';
 import {
   CATEGORY_STYLES,
@@ -22,10 +25,11 @@ import {
   shortPhaseTitle,
 } from '../lib/theme.js';
 import { soundManager } from '../lib/audio.js';
-import { classifyLogTone, formatCompactLog } from '../lib/log-format.js';
+import { classifyLogTone, formatCompactLog, isKillLog } from '../lib/log-format.js';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { BrushSafeText, HouseCardFrame, NinjaCardFrame } from './CardFrame.js';
 import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
+import { StandeeFigure } from './SeatTable.js';
 
 export interface KillMomentNotice {
   id: string;
@@ -80,6 +84,7 @@ function SmartCardStage({
   cardCount,
   gapPx = 8,
   allowTwoPlusOne = false,
+  alignTop = false,
   extraHeightReservePx = 0,
   minCardWidthPx = 76,
   maxCardWidthPx,
@@ -89,6 +94,7 @@ function SmartCardStage({
   cardCount: number;
   gapPx?: number;
   allowTwoPlusOne?: boolean;
+  alignTop?: boolean;
   extraHeightReservePx?: number;
   minCardWidthPx?: number;
   maxCardWidthPx?: number;
@@ -155,9 +161,300 @@ function SmartCardStage({
       ref={containerRef}
       data-testid={testId}
       data-layout-mode={useTwoPlusOne ? '2+1' : 'row'}
-      className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden"
+      className={`relative flex min-h-0 w-full flex-1 justify-center overflow-hidden ${
+        alignTop ? 'items-start pt-1' : 'items-center'
+      }`}
     >
       {children({ cardWidthPx: Math.max(72, clampedW), useTwoPlusOne })}
+    </div>
+  );
+}
+
+const NIGHT_PHASE_STEPS: ReadonlyArray<{ phase: GamePhase; label: string; stepNum: number }> = [
+  { phase: 'NIGHT_SPY', label: 'Spy', stepNum: 1 },
+  { phase: 'NIGHT_MYSTIC', label: 'Mystic', stepNum: 2 },
+  { phase: 'NIGHT_TRICKSTER', label: 'Trickster', stepNum: 3 },
+  { phase: 'NIGHT_BLIND_ASSASSIN', label: 'Assassin', stepNum: 4 },
+  { phase: 'NIGHT_SHINOBI', label: 'Shinobi', stepNum: 5 },
+];
+
+function getNightPhaseIndex(phase: GamePhase): number {
+  return NIGHT_PHASE_STEPS.findIndex((s) => s.phase === phase);
+}
+
+function getCardNightStep(category: NinjaCard['category']): number | null {
+  switch (category) {
+    case 'SPY':
+      return 1;
+    case 'MYSTIC':
+      return 2;
+    case 'TRICKSTER':
+      return 3;
+    case 'BLIND_ASSASSIN':
+      return 4;
+    case 'SHINOBI':
+      return 5;
+    default:
+      return null;
+  }
+}
+
+function NightPhaseTracker({ currentPhase }: { currentPhase: GamePhase }) {
+  const curIdx = getNightPhaseIndex(currentPhase);
+  if (curIdx < 0) return null;
+  return (
+    <div
+      data-testid="night-phase-tracker"
+      className="relative flex flex-wrap items-center justify-center gap-1 text-[10px]"
+    >
+      {NIGHT_PHASE_STEPS.map((step, idx) => {
+        const isDone = idx < curIdx;
+        const isCurrent = idx === curIdx;
+        return (
+          <span
+            key={step.phase}
+            className={`rounded-md border px-1.5 py-0.5 font-semibold leading-none transition ${
+              isCurrent
+                ? 'border-gold-bright bg-gold-seal/20 font-bold text-gold-bright'
+                : isDone
+                  ? 'border-night-rim/30 bg-night-deep/40 text-moon-dim/55 line-through'
+                  : 'border-night-rim/45 bg-night-deep/60 text-moon-muted'
+            }`}
+          >
+            {step.label}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function buildPublicDisplayCard(
+  cardKind: NinjaCardKind,
+  actor?: PublicPlayerView,
+): NinjaCard {
+  const played = actor?.playedCards.find((c) => c.kind === cardKind);
+  if (played) return played;
+  const guide = getCardGuide(cardKind);
+  return {
+    id: `public-${cardKind}`,
+    kind: cardKind,
+    category: guide.category,
+    name: guide.name,
+    initiative: null,
+    description: guide.printedText,
+  };
+}
+
+function formatDawnHeadline(
+  roundNumber: number,
+  summary: RoundSummary | null | undefined,
+): string {
+  if (!summary) return `Round ${roundNumber} Dawn`;
+  if (summary.winningHouse === 'LOTUS') {
+    return `House Lotus wins round ${roundNumber}`;
+  }
+  if (summary.winningHouse === 'CRANE') {
+    return `House Crane wins round ${roundNumber}`;
+  }
+  if (summary.mastermindPlayerId) {
+    return `Ronin Mastermind — no House wins round ${roundNumber}`;
+  }
+  return `Total tie in round ${roundNumber}`;
+}
+
+function houseTileAccent(house: HouseCard | null): {
+  ringClass: string;
+  textClass: string;
+} {
+  if (!house) {
+    return { ringClass: 'ring-1 ring-night-rim/60', textClass: 'text-moon-dim' };
+  }
+  if (house.house === 'LOTUS') {
+    return { ringClass: 'ring-2 ring-sky-400', textClass: 'text-sky-200' };
+  }
+  if (house.house === 'CRANE') {
+    return { ringClass: 'ring-2 ring-rose-400', textClass: 'text-rose-200' };
+  }
+  return { ringClass: 'ring-2 ring-purple-400', textClass: 'text-purple-200' };
+}
+
+/**
+ * Shared Dawn Recap view (used both in the Dawn center panel and the reopened "Last night" modal):
+ * - Brush headline ("House Lotus wins round 2")
+ * - Full House reveal tile grid (4 cols on phone, 1 row on laptop) with light washi discs,
+ *   House-coloured rings & labels, "out" on dead players, and gold borders on Honor winners
+ * - Recap rows prioritizing EVERY death of the night (including self-kills & reactions),
+ *   private intel, and honor awards
+ */
+export function DawnRecapBody({
+  roundNumber,
+  players,
+  summary,
+  events,
+  isPhone,
+  secondsLeft = null,
+  onDismiss,
+}: {
+  roundNumber: number;
+  players: PublicPlayerView[];
+  summary: RoundSummary | null;
+  events: PublicLogEntry[];
+  isPhone: boolean;
+  secondsLeft?: number | null;
+  onDismiss?: () => void;
+}) {
+  const awardedSet = new Set(summary?.awardedPlayerIds ?? []);
+  const playerNames = useMemo(() => players.map((p) => p.name), [players]);
+  const headline = formatDawnHeadline(roundNumber, summary);
+
+  // Guarantee EVERY death line is included first, followed by private intel & honor/other events
+  const deathEvents = events.filter((e) => isKillLog(e));
+  const otherEvents = events.filter((e) => !isKillLog(e));
+  const orderedEvents = [...deathEvents, ...otherEvents];
+  const maxRows = isPhone ? Math.max(deathEvents.length, 4) : Math.max(deathEvents.length, 6);
+  const shownEvents = orderedEvents.slice(0, maxRows);
+  const hiddenCount = orderedEvents.length - shownEvents.length;
+
+  return (
+    <div
+      data-testid="last-night-recap-card"
+      className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3 text-left backdrop-blur-md md:p-3.5"
+    >
+      <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-1.5">
+        <div className="min-w-0">
+          <p className="text-[0.62rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
+            Dawn · House Reveal
+          </p>
+          <h2
+            data-testid="dawn-headline"
+            className="font-brush text-lg leading-tight text-moon-cream sm:text-xl"
+          >
+            <BrushSafeText text={headline} plainWords={playerNames} />
+          </h2>
+        </div>
+        {secondsLeft !== null && (
+          <span className="shrink-0 font-mono text-xs font-semibold text-moon-dim">
+            {secondsLeft}s
+          </span>
+        )}
+      </div>
+
+      {/* House Reveal Grid: 4 columns on phone, single horizontal row on laptop */}
+      <div
+        data-testid="dawn-house-reveal-grid"
+        className="relative grid shrink-0 grid-cols-4 gap-1 md:flex md:flex-nowrap md:justify-center md:gap-1.5"
+      >
+        {players.map((p) => {
+          const revealed = summary?.revealedHouses[p.id] ?? p.revealedHouse ?? null;
+          const gotHonor = awardedSet.has(p.id);
+          const accent = houseTileAccent(revealed);
+          return (
+            <div
+              key={p.id}
+              data-testid={`dawn-tile-${p.seat}`}
+              data-awarded={gotHonor ? 'true' : 'false'}
+              className={`flex min-w-0 flex-col items-center gap-0.5 rounded-xl border px-1 py-1 text-center md:flex-1 md:max-w-[96px] md:px-1.5 md:py-1.5 ${
+                gotHonor
+                  ? 'border-gold-bright bg-gold-seal/15 ring-1 ring-gold-seal/80'
+                  : 'border-night-rim/50 bg-night-deep/60'
+              }`}
+            >
+              <StandeeFigure
+                standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
+                alive={p.alive}
+                sizeClass={
+                  players.length > 7
+                    ? 'h-7 w-7 md:h-8 md:w-8'
+                    : 'h-8 w-8 md:h-10 md:w-10'
+                }
+                shape="circle"
+                ringClass={accent.ringClass}
+                showDeadCross
+              />
+              <span
+                className={`w-full truncate font-sans text-[11px] font-bold leading-tight ${
+                  !p.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
+                }`}
+              >
+                {p.name}
+              </span>
+              {revealed ? (
+                <span className={`text-[10px] font-bold leading-none ${accent.textClass}`}>
+                  {formatHouse(revealed)}
+                </span>
+              ) : (
+                <span className="text-[10px] font-semibold leading-none text-moon-dim">
+                  {!p.alive ? 'out' : 'Hidden'}
+                </span>
+              )}
+              {!p.alive && revealed && (
+                <span className="text-[9px] font-bold leading-none text-rose-300">
+                  out
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Recap rows: every death of the night, private intel, reactions & honor */}
+      <ol
+        data-testid="dawn-recap-events"
+        className="relative flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden text-[11.5px] md:text-xs"
+      >
+        {shownEvents.length === 0 ? (
+          <li className="rounded-lg border border-night-rim/40 bg-night-deep/55 px-2.5 py-1.5 text-center text-moon-muted">
+            A quiet night — no deaths or revelations.
+          </li>
+        ) : (
+          shownEvents.map((entry) => {
+            const tone = classifyLogTone(entry);
+            const toneClass =
+              tone === 'KILL'
+                ? 'border-l-[3px] border-l-seal-crimson border-seal-crimson/45 bg-seal-crimson/15 text-rose-100'
+                : tone === 'HONOR'
+                  ? 'border-l-[3px] border-l-gold-seal border-gold-seal/45 bg-gold-seal/15 text-amber-100'
+                  : entry.isPrivate
+                    ? 'border-l-[3px] border-l-gold-bright border-gold-seal/55 bg-night-slate/92 text-moon-cream'
+                    : 'border-l-[3px] border-l-night-rim border-night-rim/40 bg-night-deep/60 text-moon-cream';
+            return (
+              <li
+                key={entry.id}
+                className={`rounded-lg border px-2 py-1 leading-snug ${toneClass}`}
+              >
+                {entry.isPrivate && (
+                  <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
+                    Private
+                  </span>
+                )}
+                <span>{formatCompactLog(entry)}</span>
+              </li>
+            );
+          })
+        )}
+        {hiddenCount > 0 && (
+          <li className="text-center text-[0.65rem] text-moon-dim">
+            +{hiddenCount} more in Full Log
+          </li>
+        )}
+      </ol>
+
+      {onDismiss && (
+        <div
+          data-testid="prompt-action-footer"
+          className="relative flex shrink-0 items-center justify-center border-t border-night-rim/35 pt-1.5"
+        >
+          <button
+            type="button"
+            data-testid="dismiss-recap-btn"
+            onClick={onDismiss}
+            className="btn-seal min-h-[44px] px-7 py-2 text-sm"
+          >
+            Got it
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -314,7 +611,7 @@ function CompactTargetGrid({
             data-selected={isSel ? 'true' : 'false'}
             data-self-target={isSelf ? 'true' : 'false'}
             onClick={() => onSelectTarget(p.id)}
-            className={`flex min-h-[48px] min-w-0 flex-col justify-between rounded-xl border px-2 py-1.5 text-left transition ${
+            className={`flex min-h-[48px] min-w-0 items-center gap-1.5 rounded-xl border px-1.5 py-1.5 text-left transition ${
               isSel
                 ? 'border-gold-bright bg-night-mist/95 text-moon-cream ring-2 ring-gold-seal'
                 : isSelf
@@ -322,34 +619,43 @@ function CompactTargetGrid({
                   : 'border-night-rim/65 bg-night-slate/90 text-moon-cream hover:border-gold-seal/70'
             }`}
           >
-            <div
-              data-testid={`target-chip-name-${p.seat}`}
-              className="w-full break-words text-[13px] font-bold leading-[1.12]"
-            >
-              {displayName}
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
-              <div className="flex items-center gap-1">
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    !p.alive
-                      ? 'bg-seal-crimson'
-                      : p.connected
-                        ? 'bg-emerald-400'
-                        : 'bg-moon-dim/55'
-                  }`}
-                />
-                <span className="font-mono text-moon-dim">#{p.seat + 1}</span>
+            <StandeeFigure
+              standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
+              alive={p.alive}
+              sizeClass="h-7 w-7"
+              shape="circle"
+              ringClass={isSel ? 'ring-1 ring-gold-bright' : ''}
+            />
+            <div className="flex min-w-0 flex-1 flex-col justify-between">
+              <div
+                data-testid={`target-chip-name-${p.seat}`}
+                className="w-full break-words text-[13px] font-bold leading-[1.12]"
+              >
+                {displayName}
               </div>
-              {isSelf && (
-                <span className="rounded bg-amber-500/30 px-1 py-px text-[9px] font-extrabold uppercase text-amber-200">
-                  {isLethal ? 'Self!' : 'Self'}
-                </span>
-              )}
-              {showTokenCount && !isSelf && (
-                <span className="font-bold text-gold-bright">{p.tokenCount}t</span>
-              )}
+              <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px]">
+                <div className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      !p.alive
+                        ? 'bg-seal-crimson'
+                        : p.connected
+                          ? 'bg-emerald-400'
+                          : 'bg-moon-dim/55'
+                    }`}
+                  />
+                  <span className="font-mono text-moon-dim">#{p.seat + 1}</span>
+                </div>
+                {isSelf && (
+                  <span className="rounded bg-amber-500/30 px-1 py-px text-[9px] font-extrabold uppercase text-amber-200">
+                    {isLethal ? 'Self!' : 'Self'}
+                  </span>
+                )}
+                {showTokenCount && !isSelf && (
+                  <span className="font-bold text-gold-bright">{p.tokenCount}t</span>
+                )}
+              </div>
             </div>
           </button>
         );
@@ -421,9 +727,18 @@ export function CenterPrompt({
 }: CenterPromptProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
   const isLaptopPlus = useMediaQuery('(min-width: 1024px)');
+  const playerNames = useMemo(
+    () => view.players.map((p) => p.name),
+    [view.players],
+  );
   const [houseCovered, setHouseCovered] = useState(false);
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [selectedDraftCardId, setSelectedDraftCardId] = useState<string | null>(null);
+  const [keptDraftCard, setKeptDraftCard] = useState<{
+    roundNumber: number;
+    pickNumber: 1 | 2;
+    card: NinjaCard;
+  } | null>(null);
   const [selectedDeclareCardId, setSelectedDeclareCardId] = useState<string | null>(null);
   const [selectedReactCardId, setSelectedReactCardId] = useState<string | null>(null);
   const [smMyIdx, setSmMyIdx] = useState(0);
@@ -555,6 +870,7 @@ export function CenterPrompt({
       return (
         <div
           data-testid="peek-result-card"
+          data-moment-id={peek.id}
           className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 overflow-hidden rounded-2xl border-2 border-gold-seal/80 shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md ${
             isLaptopPlus
               ? 'flex-row items-center gap-5 p-4 text-left'
@@ -635,6 +951,7 @@ export function CenterPrompt({
     return (
       <div
         data-testid="peek-result-card"
+        data-moment-id={peek.id}
         className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/80 p-3 text-center shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md"
       >
         <div className="relative shrink-0">
@@ -713,6 +1030,7 @@ export function CenterPrompt({
     <button
       type="button"
       data-testid="kill-moment-card"
+      data-moment-id={kill.id}
       onClick={onDismissKillMoment}
       className="paper-panel paper-deckled flex w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border-2 border-seal-crimson bg-night-indigo/95 p-4 text-center shadow-[0_0_36px_rgba(158,56,66,0.5)] backdrop-blur-md"
     >
@@ -720,7 +1038,7 @@ export function CenterPrompt({
         Elimination
       </span>
       <h2 className="font-brush text-xl text-moon-cream">
-        <BrushSafeText text={kill.text} />
+        <BrushSafeText text={kill.text} plainWords={playerNames} />
       </h2>
       <span className="text-[0.65rem] text-moon-dim">Tap to dismiss</span>
     </button>
@@ -830,88 +1148,23 @@ export function CenterPrompt({
       );
     }
 
-    // HOUSE REVEAL & SCORING (clean Dawn recap — ZERO noise, ZERO inner scrollbar!)
+    // HOUSE REVEAL & SCORING — Unified Dawn Recap with House Reveal Grid + EVERY Death (zero noise, zero phone scroll!)
     if (view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING') {
-      if (showNightRecap && nightRecapEvents.length > 0) {
-        const maxRecapItems = isPhone ? 6 : 8;
-        const shownEvents = nightRecapEvents.slice(0, maxRecapItems);
-        const hiddenCount = nightRecapEvents.length - shownEvents.length;
-
+      if (showNightRecap) {
         return (
-          <div
-            data-testid="last-night-recap-card"
-            className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3.5 text-left backdrop-blur-md md:h-auto"
-          >
-            <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
-              <div>
-                <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
-                  Round {view.roundNumber} · Dawn Recap
-                </p>
-                <h2 className="font-brush text-xl text-moon-cream">
-                  Last Night
-                </h2>
-              </div>
-              {secondsLeft !== null && (
-                <span className="font-mono text-xs font-semibold text-moon-dim">
-                  {secondsLeft}s
-                </span>
-              )}
-            </div>
-
-            <ol className="relative flex min-h-0 flex-1 flex-col justify-center gap-1.5 overflow-hidden text-xs">
-              {shownEvents.map((entry) => {
-                const tone = classifyLogTone(entry);
-                const toneClass =
-                  tone === 'KILL'
-                    ? 'border-l-[3px] border-l-seal-crimson border-seal-crimson/45 bg-seal-crimson/15 text-rose-100'
-                    : tone === 'HONOR'
-                      ? 'border-l-[3px] border-l-gold-seal border-gold-seal/45 bg-gold-seal/15 text-amber-100'
-                      : entry.isPrivate
-                        ? 'border-l-[3px] border-l-gold-bright border-gold-seal/55 bg-night-slate/92 text-moon-cream'
-                        : 'border-l-[3px] border-l-night-rim border-night-rim/40 bg-night-deep/60 text-moon-cream';
-                return (
-                  <li
-                    key={entry.id}
-                    className={`rounded-lg border px-2.5 py-1.5 leading-snug ${toneClass}`}
-                  >
-                    {entry.isPrivate && (
-                      <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                        Private
-                      </span>
-                    )}
-                    <span>{formatCompactLog(entry)}</span>
-                  </li>
-                );
-              })}
-              {hiddenCount > 0 && (
-                <li className="text-center text-[0.66rem] text-moon-dim">
-                  +{hiddenCount} more in Full Log
-                </li>
-              )}
-            </ol>
-
-            <div
-              data-testid="prompt-action-footer"
-              className="relative flex shrink-0 items-center justify-center border-t border-night-rim/35 pt-2"
-            >
-              <button
-                type="button"
-                data-testid="dismiss-recap-btn"
-                onClick={onDismissNightRecap}
-                className="btn-seal min-h-[44px] px-7 py-2 text-sm"
-              >
-                Got it
-              </button>
-            </div>
-          </div>
+          <DawnRecapBody
+            roundNumber={view.roundNumber}
+            players={view.players}
+            summary={view.lastRoundSummary}
+            events={nightRecapEvents}
+            isPhone={isPhone}
+            secondsLeft={secondsLeft}
+            onDismiss={onDismissNightRecap}
+          />
         );
       }
 
       const summary = view.lastRoundSummary;
-      const revealedEntries = summary
-        ? Object.entries(summary.revealedHouses)
-        : [];
-
       return (
         <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-center gap-2.5 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3.5 text-center backdrop-blur-md md:h-auto">
           <p className="relative inline-flex items-center justify-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
@@ -919,36 +1172,20 @@ export function CenterPrompt({
             Round {view.roundNumber} ·{' '}
             {view.phase === 'HOUSE_REVEAL' ? 'Dawn House Reveal' : 'Honor Scoring'}
           </p>
-
           {summary && (
             <>
               <h2 className="font-brush relative text-2xl text-moon-cream">
-                {summary.winningHouse
-                  ? `House ${summary.winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} Wins!`
-                  : summary.mastermindPlayerId
-                    ? 'Ronin Mastermind — No House Wins!'
-                    : 'Total Tie!'}
+                <BrushSafeText
+                  text={
+                    summary.winningHouse
+                      ? `House ${summary.winningHouse === 'LOTUS' ? 'Lotus' : 'Crane'} Wins!`
+                      : summary.mastermindPlayerId
+                        ? 'Ronin Mastermind — No House Wins!'
+                        : 'Total Tie!'
+                  }
+                  plainWords={playerNames}
+                />
               </h2>
-
-              {summary.mastermindPlayerId && (
-                <p className="relative rounded-lg border border-gold-seal/60 bg-night-slate/85 px-2.5 py-1 text-xs font-semibold text-gold-bright">
-                  Mastermind triggered by{' '}
-                  {nameOf(view.players, summary.mastermindPlayerId)}!
-                </p>
-              )}
-
-              <div className="relative flex flex-wrap justify-center gap-1.5">
-                {revealedEntries.map(([pid, house]) => (
-                  <span
-                    key={pid}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold ${houseBadgeClass(house)}`}
-                  >
-                    <HouseIcon house={house.house} className="h-3 w-3" />
-                    {nameOf(view.players, pid)}: {formatHouse(house)}
-                  </span>
-                ))}
-              </div>
-
               <div className="paper-sheet relative rounded-xl border border-night-rim/55 p-2 text-xs text-moon-cream">
                 <span className="mr-1 inline-flex items-center gap-1 font-semibold text-gold-bright">
                   <ShurikenTokenIcon className="h-3.5 w-3.5" />
@@ -960,19 +1197,8 @@ export function CenterPrompt({
                       .join(', ')
                   : 'None'}
               </div>
-
-              {self && (
-                <p className="relative text-xs text-moon-muted">
-                  Your secret Honor total:{' '}
-                  <span className="font-bold text-gold-bright">
-                    {self.totalHonor} pts
-                  </span>{' '}
-                  ({self.tokens.length} token{self.tokens.length === 1 ? '' : 's'})
-                </p>
-              )}
             </>
           )}
-
           {secondsLeft !== null && (
             <p className="relative text-[0.7rem] text-moon-dim">
               Continuing in {secondsLeft}s…
@@ -1015,8 +1241,9 @@ export function CenterPrompt({
             >
               <SmartCardStage
                 cardCount={1}
-                minCardWidthPx={isPhone ? 150 : 195}
-                maxCardWidthPx={isPhone ? phoneHouseTarget : 230}
+                alignTop={!sideBySide}
+                minCardWidthPx={isPhone ? 140 : 195}
+                maxCardWidthPx={isPhone ? phoneHouseTarget : isLaptopPlus ? 230 : 270}
               >
                 {({ cardWidthPx }) => (
                   <HouseCardFrame
@@ -1117,6 +1344,11 @@ export function CenterPrompt({
       const handleDraftCardTap = (card: NinjaCard) => {
         if (isLocked) return;
         if (selectedDraftCardId === card.id) {
+          setKeptDraftCard({
+            roundNumber: view.roundNumber,
+            pickNumber: prompt.pickNumber,
+            card,
+          });
           dispatchAction(
             {
               type: 'DRAFT_PICK',
@@ -1148,15 +1380,76 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          {!prompt.alreadyPicked && self && pack.length > 0 && (
-            <>
-              <SmartCardStage
-                cardCount={pack.length}
-                gapPx={pack.length >= 3 ? 8 : 12}
-                allowTwoPlusOne={isPhone}
-                maxCardWidthPx={isPhone ? 185 : 200}
-                testId="draft-card-row"
-              >
+          {prompt.alreadyPicked ? (
+            (() => {
+              const lastKept =
+                (keptDraftCard &&
+                keptDraftCard.roundNumber === view.roundNumber &&
+                keptDraftCard.pickNumber === prompt.pickNumber
+                  ? keptDraftCard.card
+                  : null) ??
+                (self && self.hand.length > 0
+                  ? self.hand[self.hand.length - 1]!
+                  : null);
+              const stillPickingNames = (
+                view.submissionProgress?.waitingOnPlayerIds ?? []
+              )
+                .filter((id) => id !== playerId)
+                .map((id) => nameOf(view.players, id));
+
+              return (
+                <div
+                  data-testid="draft-locked-waiting"
+                  className={`relative flex min-h-0 flex-1 items-center justify-center gap-4 px-2 ${
+                    isLaptopPlus ? 'flex-row text-left' : 'flex-col text-center'
+                  }`}
+                >
+                  {lastKept && (
+                    <NinjaCardFrame
+                      card={lastKept}
+                      customWidthPx={isLaptopPlus ? 150 : 112}
+                      enableHoverZoom
+                      onClick={() => onExplainCard(lastKept)}
+                      onExplain={onExplainCard}
+                    />
+                  )}
+                  <div className="flex max-w-xs flex-col gap-2">
+                    {lastKept && (
+                      <p className="text-sm font-semibold leading-snug text-moon-cream">
+                        You kept{' '}
+                        <span className="text-gold-bright">
+                          {formatCardLabel(lastKept)}
+                        </span>
+                        .{' '}
+                        {prompt.pickNumber === 1
+                          ? 'Your second pick comes next.'
+                          : 'Your cards are set.'}
+                      </p>
+                    )}
+                    {stillPickingNames.length > 0 && (
+                      <p className="rounded-lg border border-gold-seal/45 bg-night-deep/70 px-3 py-1.5 text-xs text-moon-muted">
+                        Still picking:{' '}
+                        <span className="font-bold text-gold-bright">
+                          {stillPickingNames.join(', ')}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            self &&
+            pack.length > 0 && (
+              <>
+                <SmartCardStage
+                  cardCount={pack.length}
+                  gapPx={pack.length >= 3 ? 8 : 12}
+                  allowTwoPlusOne={isPhone}
+                  alignTop={!isLaptopPlus}
+                  maxCardWidthPx={isPhone ? 185 : isLaptopPlus ? 200 : 215}
+                  testId="draft-card-row"
+                >
                 {({ cardWidthPx, useTwoPlusOne }) =>
                   useTwoPlusOne ? (
                     <div className="flex flex-col items-center justify-center gap-2">
@@ -1240,6 +1533,11 @@ export function CenterPrompt({
                   disabled={!selectedCard || isLocked}
                   onClick={() => {
                     if (!selectedCard) return;
+                    setKeptDraftCard({
+                      roundNumber: view.roundNumber,
+                      pickNumber: prompt.pickNumber,
+                      card: selectedCard,
+                    });
                     dispatchAction(
                       {
                         type: 'DRAFT_PICK',
@@ -1260,6 +1558,7 @@ export function CenterPrompt({
                 </button>
               </div>
             </>
+            )
           )}
         </div>
       );
@@ -1495,64 +1794,146 @@ export function CenterPrompt({
       );
     }
 
-    // WAITING FOR ACTION WITH NAMED TARGETS (compact <=3 lines on phones)
+    // WAITING FOR ACTION WITH NAMED TARGETS — Phase tracker + face-up played card + clear action line + private upcoming card hint
     if (prompt.kind === 'WAITING_FOR_ACTION') {
-      const actorName = nameOf(view.players, prompt.actorId);
+      const actor = view.players.find((p) => p.id === prompt.actorId);
+      const actorName = actor?.name ?? prompt.actorId;
       const targetNames = prompt.targetIds.map((id) => nameOf(view.players, id));
       const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
+      const publicCard = buildPublicDisplayCard(prompt.cardKind, actor);
+      const cardLabel = formatCardLabel(publicCard);
+      const curPhaseIdx = getNightPhaseIndex(view.phase);
+      const nextOwnCard =
+        self &&
+        (view.players.find((p) => p.id === self.id)?.alive ?? false) &&
+        curPhaseIdx >= 0
+          ? self.hand.find((c) => {
+              const step = getCardNightStep(c.category);
+              return step !== null && step - 1 > curPhaseIdx;
+            }) ?? null
+          : null;
+      const nextOwnStep = nextOwnCard ? getCardNightStep(nextOwnCard.category) : null;
+
       return (
         <div
-          className={`paper-panel paper-deckled space-y-1 overflow-hidden rounded-2xl border px-3 py-2.5 text-center backdrop-blur-md md:space-y-2 md:p-4 ${
+          data-testid="waiting-action-panel"
+          className={`paper-panel paper-deckled flex flex-col gap-2 overflow-hidden rounded-2xl border p-3 text-left backdrop-blur-md md:p-4 ${
             style ? style.border : 'border-night-rim'
           }`}
         >
-          <p className="relative inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-moon-muted">
-            {activeCat && <CategoryIcon category={activeCat} className="h-3.5 w-3.5" />}
-            {shortPhaseTitle(view.phase)} · Resolving
-          </p>
-          <h2 className="font-brush relative text-lg leading-tight text-moon-cream md:text-xl">
-            <BrushSafeText text={`Waiting for ${actorName}`} />
-          </h2>
-          <p className="relative truncate text-xs text-moon-muted">
-            <span className="font-bold text-gold-bright">
-              {prompt.cardKind.replace(/_/g, ' ')}
-            </span>
-            {targetNames.length > 0 ? (
-              <>
-                {' '}
-                on{' '}
-                <span className="font-bold text-moon-cream underline decoration-seal-crimson/80 underline-offset-2">
-                  {targetNames.join(' & ')}
-                </span>
-              </>
-            ) : (
-              ' — choosing a target…'
-            )}
-          </p>
+          <NightPhaseTracker currentPhase={view.phase} />
+
+          <div className="relative flex items-center gap-3">
+            <NinjaCardFrame
+              card={publicCard}
+              customWidthPx={74}
+              onClick={() => onExplainCard(publicCard)}
+              onExplain={onExplainCard}
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="inline-flex items-center gap-1 text-[0.62rem] font-bold uppercase tracking-widest text-moon-muted">
+                {activeCat && <CategoryIcon category={activeCat} className="h-3 w-3" />}
+                {shortPhaseTitle(view.phase)} · Resolving
+              </p>
+              <h2 className="font-brush text-lg leading-tight text-moon-cream md:text-xl">
+                <BrushSafeText
+                  text={`Waiting for ${actorName}`}
+                  plainWords={playerNames}
+                />
+              </h2>
+              <p className="text-xs leading-snug text-moon-muted">
+                <span className="font-bold text-moon-cream">{actorName}</span>{' '}
+                played{' '}
+                <span className="font-bold text-gold-bright">{cardLabel}</span>
+                {targetNames.length > 0 ? (
+                  <>
+                    {' '}
+                    on{' '}
+                    <span className="font-bold text-moon-cream underline decoration-seal-crimson/80 underline-offset-2">
+                      {targetNames.join(' and ')}
+                    </span>
+                  </>
+                ) : (
+                  ' — choosing a target…'
+                )}
+              </p>
+            </div>
+          </div>
+
+          {nextOwnCard && nextOwnStep !== null && (
+            <p
+              data-testid="upcoming-phase-hint"
+              className="relative rounded-lg border border-gold-seal/40 bg-night-deep/65 px-2.5 py-1 text-center text-[11px] font-medium text-gold-bright"
+            >
+              Your {nextOwnCard.name} acts in phase {nextOwnStep}
+            </p>
+          )}
         </div>
       );
     }
 
-    // WAITING FOR REACTION (compact <=3 lines on phones)
+    // WAITING FOR REACTION — Phase tracker + face-up attacking card + clear action line
     if (prompt.kind === 'WAITING_FOR_REACTION') {
+      const attacker = view.players.find((p) => p.id === prompt.attackerId);
+      const attackerName = attacker?.name ?? prompt.attackerId;
+      const targetName = nameOf(view.players, prompt.targetId);
+      const attackCardKind: NinjaCardKind =
+        view.phase === 'NIGHT_SHINOBI' ? 'SHINOBI' : 'BLIND_ASSASSIN';
+      const publicCard = buildPublicDisplayCard(attackCardKind, attacker);
+      const curPhaseIdx = getNightPhaseIndex(view.phase);
+      const nextOwnCard =
+        self &&
+        (view.players.find((p) => p.id === self.id)?.alive ?? false) &&
+        curPhaseIdx >= 0
+          ? self.hand.find((c) => {
+              const step = getCardNightStep(c.category);
+              return step !== null && step - 1 > curPhaseIdx;
+            }) ?? null
+          : null;
+      const nextOwnStep = nextOwnCard ? getCardNightStep(nextOwnCard.category) : null;
+
       return (
-        <div className="paper-panel paper-deckled space-y-1 overflow-hidden rounded-2xl border-2 border-seal-crimson/80 px-3 py-2.5 text-center backdrop-blur-md md:space-y-2 md:p-4">
-          <p className="relative inline-flex items-center gap-1.5 text-[0.65rem] font-bold uppercase tracking-widest text-rose-200">
-            <CategoryIcon category="REACTION" className="h-3.5 w-3.5" />
-            Reaction Window
-          </p>
-          <h2 className="font-brush relative text-lg leading-tight text-moon-cream md:text-xl">
-            <BrushSafeText text={`Waiting for ${nameOf(view.players, prompt.targetId)}`} />
-          </h2>
-          <p className="relative truncate text-xs text-moon-muted">
-            <span className="font-bold text-gold-bright">
-              {nameOf(view.players, prompt.attackerId)}
-            </span>{' '}
-            attacked{' '}
-            <span className="font-bold text-moon-cream">
-              {nameOf(view.players, prompt.targetId)}
-            </span>
-          </p>
+        <div
+          data-testid="waiting-action-panel"
+          className="paper-panel paper-deckled flex flex-col gap-2 overflow-hidden rounded-2xl border-2 border-seal-crimson/80 p-3 text-left backdrop-blur-md md:p-4"
+        >
+          <NightPhaseTracker currentPhase={view.phase} />
+
+          <div className="relative flex items-center gap-3">
+            <NinjaCardFrame
+              card={publicCard}
+              customWidthPx={74}
+              onClick={() => onExplainCard(publicCard)}
+              onExplain={onExplainCard}
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="inline-flex items-center gap-1 text-[0.62rem] font-bold uppercase tracking-widest text-rose-200">
+                <CategoryIcon category="REACTION" className="h-3 w-3" />
+                Reaction Window
+              </p>
+              <h2 className="font-brush text-lg leading-tight text-moon-cream md:text-xl">
+                <BrushSafeText
+                  text={`Waiting for ${targetName}`}
+                  plainWords={playerNames}
+                />
+              </h2>
+              <p className="text-xs leading-snug text-moon-muted">
+                <span className="font-bold text-gold-bright">{attackerName}</span>{' '}
+                attacked{' '}
+                <span className="font-bold text-moon-cream">{targetName}</span>{' '}
+                with {formatCardLabel(publicCard)}
+              </p>
+            </div>
+          </div>
+
+          {nextOwnCard && nextOwnStep !== null && (
+            <p
+              data-testid="upcoming-phase-hint"
+              className="relative rounded-lg border border-gold-seal/40 bg-night-deep/65 px-2.5 py-1 text-center text-[11px] font-medium text-gold-bright"
+            >
+              Your {nextOwnCard.name} acts in phase {nextOwnStep}
+            </p>
+          )}
         </div>
       );
     }
@@ -1592,6 +1973,7 @@ export function CenterPrompt({
             <h2 className="font-brush text-base text-moon-cream sm:text-xl">
               <BrushSafeText
                 text={`${nameOf(view.players, prompt.attackerId)} chose to KILL you!`}
+                plainWords={playerNames}
               />
             </h2>
           </div>
@@ -2095,7 +2477,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Troublemaker · Expose?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              <BrushSafeText text={`${targetName}'s House`} />
+              <BrushSafeText text={`${targetName}'s House`} plainWords={playerNames} />
             </h2>
           </div>
 
@@ -2249,7 +2631,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant · Swap?" />
             <h2 className="font-brush text-base text-moon-cream sm:text-lg">
-              <BrushSafeText text={summaryLine} />
+              <BrushSafeText text={summaryLine} plainWords={playerNames} />
             </h2>
           </div>
 
@@ -2438,7 +2820,7 @@ export function CenterPrompt({
           <div className="relative shrink-0">
             <YourTurnPill label="Shinobi · Kill or Spare?" />
             <h2 className="font-brush text-lg text-moon-cream">
-              <BrushSafeText text={`${targetName}'s House`} />
+              <BrushSafeText text={`${targetName}'s House`} plainWords={playerNames} />
             </h2>
           </div>
 
@@ -2487,13 +2869,38 @@ export function CenterPrompt({
     return null;
   };
 
+  const showingPeek =
+    activePeekResult !== null && !isMyTurn && view.phase !== 'GAME_OVER';
+  const showingKill =
+    !showingPeek &&
+    activeKillMoment !== null &&
+    !isMyTurn &&
+    view.phase !== 'GAME_OVER';
+
+  // Keep a stable React key while a Peek Result or Kill Moment is displayed so
+  // PHASE_END -> ANNOUNCE transitions NEVER unmount and remount the moment card!
+  const motionKey = showingPeek
+    ? `peek-${activePeekResult.id}`
+    : showingKill
+      ? `kill-${activeKillMoment.id}`
+      : `${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}`;
+
+  const phoneAlignTop =
+    isPhone &&
+    !showingPeek &&
+    !showingKill &&
+    (prompt?.kind === 'WAITING_FOR_ACTION' ||
+      prompt?.kind === 'WAITING_FOR_REACTION');
+
   return (
     <motion.div
-      key={`${view.phase}-${view.nightStep ?? 'none'}-${view.stepId}-${activePeekResult?.id ?? ''}`}
+      key={motionKey}
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.2, ease: 'easeOut' }}
-      className="flex h-full min-h-0 max-h-full flex-col justify-center overflow-hidden"
+      className={`flex h-full min-h-0 max-h-full flex-col overflow-hidden ${
+        phoneAlignTop ? 'justify-start' : 'justify-center'
+      }`}
     >
       {renderContent()}
     </motion.div>

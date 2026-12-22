@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 @theme {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+
   /* Cut-paper Japanese Night palette (derived from background & card artwork — no pure black/white) */
   --color-night-deep: #0c1524;
   --color-night-indigo: #132136;

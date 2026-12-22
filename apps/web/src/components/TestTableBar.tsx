@@ -41,6 +41,20 @@ export function TestTableBar({
   const [previewPreset, setPreviewPreset] = useState<
     (typeof DEVICE_PREVIEW_PRESETS)[number] | null
   >(null);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 1366, h: 768 },
+  );
+
+  useEffect(() => {
+    if (!previewPreset || typeof window === 'undefined') return undefined;
+    const onResize = () =>
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [previewPreset]);
 
   // Follow the action: automatically switch to the next seat the game is waiting on
   useEffect(() => {
@@ -276,62 +290,84 @@ export function TestTableBar({
         </div>
       </div>
 
-      {/* Centered Device Preview iframe overlay */}
-      {previewPreset && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Device preview ${previewPreset.label}`}
-          data-testid="device-preview-modal"
-          onClick={() => setPreviewPreset(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-night-deep/90 p-3 backdrop-blur-sm"
-        >
+      {/* Centered Device Preview iframe overlay — scales down cleanly to fit any laptop window with zero scrollbars */}
+      {previewPreset && (() => {
+        const availW = Math.max(240, viewportSize.w - 32);
+        const availH = Math.max(240, viewportSize.h - 76);
+        const scale = Math.min(
+          1,
+          availW / previewPreset.width,
+          availH / previewPreset.height,
+        );
+        const pct = Math.round(scale * 100);
+        const scaledW = Math.round(previewPreset.width * scale);
+        const scaledH = Math.round(previewPreset.height * scale);
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-full max-w-full flex-col items-center gap-2"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Device preview ${previewPreset.label}`}
+            data-testid="device-preview-modal"
+            onClick={() => setPreviewPreset(null)}
+            className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-night-deep/90 p-3 backdrop-blur-sm"
           >
-            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-gold-seal/65 bg-night-indigo px-3 py-1.5 text-xs">
-              <span className="font-mono font-bold text-gold-bright">
-                Device Preview · {previewPreset.label} ({roomCode})
-              </span>
-              <div className="flex items-center gap-1.5">
-                {DEVICE_PREVIEW_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setPreviewPreset(p)}
-                    className={`px-2 py-0.5 font-mono text-[0.65rem] ${
-                      p.id === previewPreset.id ? 'btn-seal' : 'btn-tab'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  data-testid="close-device-preview-btn"
-                  onClick={() => setPreviewPreset(null)}
-                  className="btn-seal-crimson px-2.5 py-0.5 text-xs"
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-full max-w-full flex-col items-center gap-2 overflow-hidden"
+            >
+              <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-gold-seal/65 bg-night-indigo px-3 py-1.5 text-xs">
+                <span
+                  data-testid="device-preview-label"
+                  className="font-mono font-bold text-gold-bright"
                 >
-                  Close
-                </button>
+                  {previewPreset.label} · {pct}% ({roomCode})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {DEVICE_PREVIEW_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPreviewPreset(p)}
+                      className={`px-2 py-0.5 font-mono text-[0.65rem] ${
+                        p.id === previewPreset.id ? 'btn-seal' : 'btn-tab'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="close-device-preview-btn"
+                    onClick={() => setPreviewPreset(null)}
+                    className="btn-seal-crimson px-2.5 py-0.5 text-xs"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+
+              <div
+                data-testid="device-preview-frame-wrap"
+                style={{ width: `${scaledW}px`, height: `${scaledH}px` }}
+                className="relative shrink-0 overflow-hidden rounded-2xl border-2 border-gold-seal/70 bg-night-deep shadow-2xl"
+              >
+                <iframe
+                  title={`Night of the Ninja ${previewPreset.label} preview`}
+                  src={previewUrl}
+                  style={{
+                    width: `${previewPreset.width}px`,
+                    height: `${previewPreset.height}px`,
+                    transform: `scale(${scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className="block border-0"
+                />
               </div>
             </div>
-
-            <div className="max-h-[86dvh] max-w-[96vw] overflow-auto rounded-2xl border-2 border-gold-seal/70 bg-night-deep shadow-2xl">
-              <iframe
-                title={`Night of the Ninja ${previewPreset.label} preview`}
-                src={previewUrl}
-                style={{
-                  width: `${previewPreset.width}px`,
-                  height: `${previewPreset.height}px`,
-                }}
-                className="block border-0"
-              />
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </>
   );
 }

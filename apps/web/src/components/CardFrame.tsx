@@ -30,17 +30,47 @@ const LONG_PRESS_MS = 500;
 const MOVE_CANCEL_PX = 8;
 const HOVER_ZOOM_DELAY_MS = 300;
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Renders text inside a `.font-brush` heading while wrapping any numeric digits
- * in `font-sans` so Yuji Boku never turns "1" into something that looks like "7".
+ * Renders text inside a `.font-brush` heading while wrapping numeric digits
+ * AND any supplied player names (`plainWords`) in crisp plain bold sans font so
+ * Yuji Boku never turns "1" into "7" or "Bot 6" into "Aot 6".
  */
-export function BrushSafeText({ text }: { text: string }) {
-  const parts = text.split(/([0-9]+)/);
+export function BrushSafeText({
+  text,
+  plainWords,
+}: {
+  text: string;
+  plainWords?: readonly string[];
+}) {
+  const uniqueNames = Array.from(
+    new Set(
+      (plainWords ?? [])
+        .map((w) => w.trim())
+        .filter((w) => w.length > 0),
+    ),
+  ).sort((a, b) => b.length - a.length);
+
+  const pattern =
+    uniqueNames.length > 0
+      ? new RegExp(`(${uniqueNames.map(escapeRegExp).join('|')}|[0-9]+)`, 'g')
+      : /([0-9]+)/g;
+
+  const plainSet = new Set(uniqueNames);
+  const parts = text.split(pattern);
+
   return (
     <>
       {parts.map((part, idx) =>
-        /^[0-9]+$/.test(part) ? (
-          <span key={idx} className="font-sans font-extrabold">
+        part.length === 0 ? null : /^[0-9]+$/.test(part) || plainSet.has(part) ? (
+          <span
+            key={idx}
+            data-brush-plain="true"
+            className="font-sans font-extrabold"
+          >
             {part}
           </span>
         ) : (
@@ -239,24 +269,30 @@ export function NinjaCardFrame({
   const showCategoryLabel =
     customWidthPx !== undefined ? customWidthPx >= 150 : size === 'lg';
 
-  // At least 14px on prompt cards (>= 125px wide); steps down cleanly for narrow single-word names like "Shapeshifter" so scrollWidth never exceeds clientWidth
+  // At least 14px on prompt cards (>= 125px wide); steps down cleanly for narrow cards (e.g. 74px waiting card) so scrollWidth never exceeds clientWidth
   const nameSizeClass =
     customWidthPx !== undefined
-      ? customWidthPx < 106
+      ? customWidthPx < 86
         ? isSingleLongWord
-          ? 'text-[10.5px] leading-[1.1]'
+          ? 'text-[8px] leading-[1.06]'
           : isLongName
-            ? 'text-[11px] leading-[1.1]'
-            : 'text-[13px] leading-[1.12]'
-        : customWidthPx < 130
+            ? 'text-[8.5px] leading-[1.06]'
+            : 'text-[10px] leading-[1.1]'
+        : customWidthPx < 106
           ? isSingleLongWord
-            ? 'text-[12px] leading-[1.1]'
+            ? 'text-[10px] leading-[1.08]'
             : isLongName
-              ? 'text-[13px] leading-[1.1]'
-              : 'text-[14px] leading-[1.12]'
-          : isLongName
-            ? 'text-[14px] leading-[1.14]'
-            : 'text-[15px] leading-[1.15]'
+              ? 'text-[10.5px] leading-[1.1]'
+              : 'text-[12.5px] leading-[1.12]'
+          : customWidthPx < 130
+            ? isSingleLongWord
+              ? 'text-[12px] leading-[1.1]'
+              : isLongName
+                ? 'text-[13px] leading-[1.1]'
+                : 'text-[14px] leading-[1.12]'
+            : isLongName
+              ? 'text-[14px] leading-[1.14]'
+              : 'text-[15px] leading-[1.15]'
       : size === 'sm'
         ? isSingleLongWord
           ? 'text-[9px] leading-[1.08]'
@@ -371,7 +407,10 @@ export function NinjaCardFrame({
           <div
             data-testid="card-name-band"
             className={`mt-auto flex max-h-[22%] w-full items-end bg-gradient-to-t from-night-deep/96 via-night-deep/80 to-transparent pb-1 pt-2.5 ${
-              size === 'sm' && customWidthPx === undefined ? 'px-1' : 'px-1.5'
+              (size === 'sm' && customWidthPx === undefined) ||
+              (customWidthPx !== undefined && customWidthPx < 90)
+                ? 'px-1'
+                : 'px-1.5'
             }`}
           >
             <div

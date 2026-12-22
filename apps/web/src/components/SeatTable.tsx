@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
-import type { PublicPlayerView } from '@notn/shared';
+import type { GamePhase, PublicPlayerView } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import {
   formatGuessLabel,
@@ -21,6 +21,8 @@ interface SeatTableProps {
   players: PublicPlayerView[];
   selfId: string | null;
   hostId: string | null;
+  phase?: GamePhase;
+  waitingOnPlayerIds?: readonly string[];
   /** True when the center prompt should fill the table area (hiding the phone seat grid or tablet/mid-width ring) */
   focusMode?: boolean;
   activeActorId?: string | null;
@@ -72,41 +74,207 @@ function HostCrownIcon({ className = 'h-3 w-3' }: { className?: string }) {
   );
 }
 
-function StandeeFigure({
+export function StandeeFigure({
   standeeIndex,
   alive,
   sizeClass,
+  shape = 'square',
+  ringClass = '',
+  showDeadCross = false,
 }: {
   standeeIndex: number;
   alive: boolean;
   sizeClass: string;
+  shape?: 'square' | 'circle';
+  ringClass?: string;
+  showDeadCross?: boolean;
 }) {
   const artBase = getStandeeArtBase(standeeIndex);
+  const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-lg';
 
   return (
     <div
-      className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border p-0.5 transition-colors ${sizeClass} ${
-        alive
-          ? 'border-gold-seal/35 bg-gradient-to-b from-moon-cream/35 via-night-mist/35 to-night-deep/60'
-          : 'border-seal-crimson/60 bg-gradient-to-b from-seal-crimson/30 via-night-indigo/55 to-night-deep/80'
-      }`}
+      data-testid="standee-washi-backing"
+      className={`relative flex shrink-0 items-center justify-center transition-colors ${sizeClass}`}
     >
-      <motion.img
-        src={`${artBase}-320.webp`}
-        srcSet={buildResponsiveSrcSet(artBase)}
-        sizes="(max-width: 768px) 48px, 96px"
-        alt=""
-        data-testid={alive ? 'standee-alive' : 'standee-dead'}
-        initial={false}
-        animate={
+      <div
+        className={`relative flex h-full w-full items-center justify-center overflow-hidden border p-0.5 ${shapeClass} ${
           alive
-            ? { rotate: 0, x: 0, y: 0, scale: 1, opacity: 1, filter: 'grayscale(0)' }
-            : { rotate: -82, x: 0, y: 3, scale: 0.86, opacity: 0.82, filter: 'grayscale(0.65)' }
+            ? 'border-washi-edge bg-washi-base shadow-[inset_0_1px_2px_rgba(255,255,255,0.45),0_2px_6px_rgba(6,11,20,0.45)]'
+            : 'border-washi-edge/50 bg-washi-base/45 opacity-45 grayscale'
+        } ${ringClass}`}
+      >
+        <motion.img
+          src={`${artBase}-320.webp`}
+          srcSet={buildResponsiveSrcSet(artBase)}
+          sizes="(max-width: 768px) 48px, 96px"
+          alt=""
+          data-testid={alive ? 'standee-alive' : 'standee-dead'}
+          initial={false}
+          animate={
+            alive
+              ? { rotate: 0, x: 0, y: 0, scale: 1, opacity: 1 }
+              : { rotate: -82, x: 0, y: 2, scale: 0.86, opacity: 0.85 }
+          }
+          transition={{ duration: 0.42, ease: 'easeInOut' }}
+          style={{ transformOrigin: '50% 50%' }}
+          className="h-full w-full object-contain drop-shadow-[0_1px_2px_rgba(23,35,54,0.45)]"
+        />
+      </div>
+      {!alive && showDeadCross && (
+        <span
+          aria-label="Out"
+          className="pointer-events-none absolute -right-0.5 -bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-night-deep bg-seal-crimson text-[9px] font-black leading-none text-moon-cream shadow"
+        >
+          ×
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact 1-row player strip shown at the top of the table on phones (< 768px)
+ * and tablets/small laptops (768–1279px) whenever focus mode hides the seat ring/grid.
+ * Never wraps, never scrolls; tapping any player opens their seat notes modal.
+ */
+function FocusPlayerStrip({
+  players,
+  selfId,
+  phase,
+  waitingOnPlayerIds,
+  activeActorId,
+  highlightedTargetIds,
+  isPhone,
+  isNarrowPhone,
+  onOpenNotes,
+}: {
+  players: PublicPlayerView[];
+  selfId: string | null;
+  phase?: GamePhase;
+  waitingOnPlayerIds?: readonly string[];
+  activeActorId?: string | null;
+  highlightedTargetIds: ReadonlySet<string>;
+  isPhone: boolean;
+  isNarrowPhone: boolean;
+  onOpenNotes?: (playerId: string) => void;
+}) {
+  const waitingSet = new Set(waitingOnPlayerIds ?? []);
+  const isDraftPhase = phase === 'DRAFT_PICK_1' || phase === 'DRAFT_PICK_2';
+  const isHouseView = phase === 'HOUSE_VIEW';
+  const crowdedPhone = isPhone && players.length >= 9 && isNarrowPhone;
+
+  const discSizeClass = !isPhone
+    ? 'h-12 w-12'
+    : crowdedPhone
+      ? 'h-[30px] w-[30px]'
+      : 'h-[38px] w-[38px]';
+
+  const nameClass = !isPhone
+    ? 'text-[14px] leading-[1.12]'
+    : crowdedPhone
+      ? 'text-[11px] leading-[1.08]'
+      : 'text-[12px] leading-[1.1]';
+
+  const statusClass = !isPhone
+    ? 'text-[10.5px]'
+    : crowdedPhone
+      ? 'text-[9px]'
+      : 'text-[10px]';
+
+  return (
+    <div
+      data-testid="focus-player-strip"
+      style={{
+        gridTemplateColumns: `repeat(${Math.max(1, players.length)}, minmax(0, 1fr))`,
+      }}
+      className="mb-1.5 grid w-full shrink-0 items-start gap-1 overflow-hidden px-0.5 md:mb-2 md:max-w-3xl md:gap-2"
+    >
+      {players.map((p) => {
+        const isSelf = p.id === selfId;
+        const isTargeted = highlightedTargetIds.has(p.id);
+        const isActor = p.id === activeActorId && !isDraftPhase && !isHouseView;
+        const isWaiting = waitingSet.has(p.id);
+
+        let statusText = '';
+        let statusTone = 'text-moon-dim';
+        if (!p.alive) {
+          statusText = 'out';
+          statusTone = 'text-rose-300';
+        } else if (isTargeted) {
+          statusText = 'target';
+          statusTone = 'text-rose-300 font-bold';
+        } else if (isDraftPhase && waitingOnPlayerIds !== undefined) {
+          if (isWaiting) {
+            statusText = 'picking…';
+            statusTone = 'text-gold-bright font-semibold';
+          } else {
+            statusText = 'picked ✓';
+            statusTone = 'text-emerald-300 font-semibold';
+          }
+        } else if (isHouseView && waitingOnPlayerIds !== undefined) {
+          if (!isWaiting) {
+            statusText = 'ready ✓';
+            statusTone = 'text-emerald-300 font-semibold';
+          } else if (isSelf) {
+            statusText = 'you';
+            statusTone = 'text-gold-bright font-semibold';
+          }
+        } else if (isActor) {
+          statusText = 'playing';
+          statusTone = 'text-sky-300 font-semibold';
+        } else if (isSelf) {
+          statusText = 'you';
+          statusTone = 'text-gold-bright font-semibold';
         }
-        transition={{ duration: 0.42, ease: 'easeInOut' }}
-        style={{ transformOrigin: '50% 50%' }}
-        className="h-full w-full object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]"
-      />
+
+        const ringClass = !p.alive
+          ? ''
+          : isTargeted
+            ? 'ring-2 ring-seal-crimson'
+            : isSelf
+              ? 'ring-2 ring-gold-bright'
+              : isActor
+                ? 'ring-2 ring-sky-400'
+                : isDraftPhase && isWaiting
+                  ? 'ring-2 ring-gold-seal/85'
+                  : '';
+
+        return (
+          <button
+            key={p.id}
+            type="button"
+            data-testid={`strip-player-${p.seat}`}
+            onClick={() => onOpenNotes?.(p.id)}
+            className="flex min-w-0 flex-col items-center gap-0.5 rounded-lg px-0.5 py-0.5 text-center transition hover:bg-night-slate/45 active:scale-95"
+          >
+            <StandeeFigure
+              standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
+              alive={p.alive}
+              sizeClass={discSizeClass}
+              shape="circle"
+              ringClass={ringClass}
+              showDeadCross
+            />
+            <span
+              data-testid={`strip-player-name-${p.seat}`}
+              className={`w-full break-words font-sans font-bold ${nameClass} ${
+                !p.alive ? 'text-moon-muted/75 line-through' : 'text-moon-cream'
+              }`}
+            >
+              {p.name}
+            </span>
+            {statusText && (
+              <span
+                data-testid={`strip-player-status-${p.seat}`}
+                className={`leading-none whitespace-nowrap ${statusClass} ${statusTone}`}
+              >
+                {statusText}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -182,116 +350,128 @@ function PhoneSeatChip({
         }
       }}
       data-testid={`mobile-seat-${player.seat}`}
-      className={`paper-sheet relative flex w-full cursor-pointer flex-col justify-between rounded-xl border text-left backdrop-blur-md transition ${
-        ultraCompact ? 'gap-0.5 px-2 py-1' : 'gap-1 px-2.5 py-1.5'
+      className={`paper-sheet relative flex w-full cursor-pointer items-center rounded-xl border text-left backdrop-blur-md transition ${
+        ultraCompact ? 'gap-1.5 px-1.5 py-1' : 'gap-2 px-2 py-1.5'
       } ${borderClass}`}
     >
-      {/* Line 1: Full-width player name (>= 13px bold, up to 2 lines, never "…" for <= 14 chars) */}
-      <div
-        data-testid={`phone-seat-name-${player.seat}`}
-        className={`w-full break-words text-[13px] font-bold leading-[1.15] ${
-          !player.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
-        }`}
-      >
-        {player.name}
-      </div>
+      <StandeeFigure
+        standeeIndex={
+          player.avatarStandee ? player.avatarStandee - 1 : player.seat
+        }
+        alive={player.alive}
+        sizeClass={ultraCompact ? 'h-6 w-6' : 'h-[38px] w-[38px]'}
+        shape="circle"
+        ringClass={isSelf && player.alive ? 'ring-1 ring-gold-bright' : ''}
+      />
 
-      {/* Line 2: Compact metadata row — dot, #seat, honor, host crown, notes icon */}
-      <div className="flex w-full items-center justify-between gap-1 text-[10px]">
-        <div className="flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className={`h-2 w-2 shrink-0 rounded-full ${
-              !player.alive
-                ? 'bg-seal-crimson'
-                : player.connected
-                  ? 'bg-emerald-400'
-                  : 'bg-moon-dim/60'
-            }`}
-          />
-          {!ultraCompact && (
-            <span className="font-mono text-moon-dim">#{player.seat + 1}</span>
-          )}
-          <span className="inline-flex items-center gap-0.5 font-bold text-gold-bright">
-            <ShurikenTokenIcon className="h-2.5 w-2.5" />
-            {player.tokenCount}
-          </span>
-          {isHost && (
-            <HostCrownIcon className="h-3 w-3 shrink-0 text-gold-bright" />
-          )}
-          {player.finalScore !== null && (
-            <span className="font-bold text-emerald-200">{player.finalScore}p</span>
-          )}
+      <div className="flex min-w-0 flex-1 flex-col justify-between gap-0.5">
+        {/* Line 1: Full-width player name (>= 13px bold, up to 2 lines, never "…" for <= 14 chars) */}
+        <div
+          data-testid={`phone-seat-name-${player.seat}`}
+          className={`w-full break-words text-[13px] font-bold leading-[1.15] ${
+            !player.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
+          }`}
+        >
+          {player.name}
         </div>
 
-        {/* Compact icon badges inline when ultraCompact, or notes button */}
-        <div className="flex items-center gap-1">
-          {ultraCompact && player.revealedHouse && (
+        {/* Line 2: Compact metadata row — dot, #seat, honor, host crown, notes icon */}
+        <div className="flex w-full items-center justify-between gap-1 text-[10px]">
+          <div className="flex items-center gap-1">
             <span
-              title={formatHouse(player.revealedHouse)}
-              className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
-            >
-              <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
-              {player.revealedHouse.rank ?? 'R'}
-            </span>
-          )}
-          {onOpenNotes && (
-            <button
-              type="button"
-              aria-label={`Notes and guess for ${player.name}`}
-              data-testid={`mobile-seat-notes-btn-${player.seat}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenNotes();
-              }}
-              className={`flex h-4 w-4 items-center justify-center rounded border transition ${
-                notes?.hasPrivateIntel
-                  ? 'border-gold-seal/70 bg-gold-seal/20 text-gold-bright'
-                  : notes?.hasAnyNote
-                    ? 'border-night-rim bg-night-mist/80 text-moon-cream'
-                    : 'border-night-rim/50 bg-night-deep/55 text-moon-dim'
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                !player.alive
+                  ? 'bg-seal-crimson'
+                  : player.connected
+                    ? 'bg-emerald-400'
+                    : 'bg-moon-dim/60'
               }`}
-            >
-              <NotesTagIcon className="h-2.5 w-2.5" />
-            </button>
-          )}
-        </div>
-      </div>
+            />
+            {!ultraCompact && (
+              <span className="font-mono text-moon-dim">#{player.seat + 1}</span>
+            )}
+            <span className="inline-flex items-center gap-0.5 font-bold text-gold-bright">
+              <ShurikenTokenIcon className="h-2.5 w-2.5" />
+              {player.tokenCount}
+            </span>
+            {isHost && (
+              <HostCrownIcon className="h-3 w-3 shrink-0 text-gold-bright" />
+            )}
+            {player.finalScore !== null && (
+              <span className="font-bold text-emerald-200">{player.finalScore}p</span>
+            )}
+          </div>
 
-      {/* Optional Row 3 (non-ultraCompact): single horizontal row of small icon badges only (never stacked text!) */}
-      {!ultraCompact && hasIconBadges && (
-        <div className="flex flex-nowrap items-center gap-1 overflow-hidden">
-          {player.revealedHouse && (
-            <span
-              title={formatHouse(player.revealedHouse)}
-              className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
-            >
-              <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
-              {player.revealedHouse.rank ?? 'R'}
-            </span>
-          )}
-          {player.playedCards.map((c) => {
-            const style = CATEGORY_STYLES[c.category];
-            return (
+          {/* Compact icon badges inline when ultraCompact, or notes button */}
+          <div className="flex items-center gap-1">
+            {ultraCompact && player.revealedHouse && (
               <span
-                key={c.id}
-                title={formatCardLabel(c)}
-                className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${style.badge}`}
+                title={formatHouse(player.revealedHouse)}
+                className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
               >
-                <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
-                {c.initiative !== null ? `#${c.initiative}` : ''}
+                <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
+                {player.revealedHouse.rank ?? 'R'}
               </span>
-            );
-          })}
-          {notes?.guess && (
-            <span
-              className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[9px] font-bold ${guessBadgeClass(notes.guess)}`}
-            >
-              {formatGuessLabel(notes.guess)}
-            </span>
-          )}
+            )}
+            {onOpenNotes && (
+              <button
+                type="button"
+                aria-label={`Notes and guess for ${player.name}`}
+                data-testid={`mobile-seat-notes-btn-${player.seat}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenNotes();
+                }}
+                className={`flex h-4 w-4 items-center justify-center rounded border transition ${
+                  notes?.hasPrivateIntel
+                    ? 'border-gold-seal/70 bg-gold-seal/20 text-gold-bright'
+                    : notes?.hasAnyNote
+                      ? 'border-night-rim bg-night-mist/80 text-moon-cream'
+                      : 'border-night-rim/50 bg-night-deep/55 text-moon-dim'
+                }`}
+              >
+                <NotesTagIcon className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
         </div>
-      )}
+
+        {/* Optional Row 3 (non-ultraCompact): single horizontal row of small icon badges only (never stacked text!) */}
+        {!ultraCompact && hasIconBadges && (
+          <div className="flex flex-nowrap items-center gap-1 overflow-hidden">
+            {player.revealedHouse && (
+              <span
+                title={formatHouse(player.revealedHouse)}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
+              >
+                <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
+                {player.revealedHouse.rank ?? 'R'}
+              </span>
+            )}
+            {player.playedCards.map((c) => {
+              const style = CATEGORY_STYLES[c.category];
+              return (
+                <span
+                  key={c.id}
+                  title={formatCardLabel(c)}
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${style.badge}`}
+                >
+                  <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
+                  {c.initiative !== null ? `#${c.initiative}` : ''}
+                </span>
+              );
+            })}
+            {notes?.guess && (
+              <span
+                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[9px] font-bold ${guessBadgeClass(notes.guess)}`}
+              >
+                {formatGuessLabel(notes.guess)}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -304,6 +484,7 @@ function DesktopSeatBadge({
   isTargeted,
   isSelectable,
   isSelected,
+  draftStatus,
   notes,
   onSelect,
   onOpenNotes,
@@ -317,6 +498,7 @@ function DesktopSeatBadge({
   isTargeted: boolean;
   isSelectable: boolean;
   isSelected: boolean;
+  draftStatus?: 'picking' | 'done' | null;
   notes?: SeatNotesSummary;
   onSelect?: () => void;
   onOpenNotes?: () => void;
@@ -331,11 +513,13 @@ function DesktopSeatBadge({
         ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
         : isActor
           ? 'border-sky-400/80 ring-2 ring-sky-400/50 bg-night-slate/95'
-          : !player.alive
-            ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
-            : isSelf
-              ? 'border-gold-bright/80 ring-1 ring-gold-seal/70 bg-night-slate/92'
-              : 'border-night-rim/65 bg-night-slate/88';
+          : draftStatus === 'picking'
+            ? 'border-gold-bright ring-2 ring-gold-seal/80 bg-night-slate/94'
+            : !player.alive
+              ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
+              : isSelf
+                ? 'border-gold-bright/80 ring-1 ring-gold-seal/70 bg-night-slate/92'
+                : 'border-night-rim/65 bg-night-slate/88';
 
   const showInlineDesktopNotes = Boolean(
     notes && (notes.privateNotes.length > 0 || notes.guess !== null),
@@ -445,6 +629,23 @@ function DesktopSeatBadge({
             <ShurikenTokenIcon className="h-2.5 w-2.5" />
             {player.tokenCount}
           </motion.span>
+
+          {draftStatus === 'picking' && (
+            <span
+              data-testid={`desktop-seat-draft-status-${player.seat}`}
+              className="rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.55rem] font-bold text-gold-bright"
+            >
+              picking…
+            </span>
+          )}
+          {draftStatus === 'done' && (
+            <span
+              data-testid={`desktop-seat-draft-status-${player.seat}`}
+              className="rounded border border-emerald-400/45 bg-emerald-500/15 px-1 py-px text-[0.55rem] font-bold text-emerald-200"
+            >
+              done ✓
+            </span>
+          )}
 
           {player.revealedHouse && (
             <span
@@ -605,6 +806,8 @@ export function SeatTable({
   players,
   selfId,
   hostId,
+  phase,
+  waitingOnPlayerIds,
   focusMode = false,
   activeActorId = null,
   highlightedTargetIds = [],
@@ -655,18 +858,38 @@ export function SeatTable({
   const phoneUseTwoCols = isNarrowPhone && players.length <= 8;
   const phoneUltraCompact = players.length >= 9 || (isTightPhoneHeight && players.length >= 7);
 
-  // Focus mode hides seat grid on phones AND hides seat ring on tablet / mid-width laptops (768-1279px)
+  const isDraftPhase = phase === 'DRAFT_PICK_1' || phase === 'DRAFT_PICK_2';
+  const isDawnOrOver =
+    phase === 'HOUSE_REVEAL' || phase === 'SCORING' || phase === 'GAME_OVER';
+  const waitingSet = new Set(waitingOnPlayerIds ?? []);
+
+  // Focus mode hides seat grid on phones AND hides seat ring on tablet / mid-width laptops (768-1279px),
+  // showing the compact 1-row player strip across the top so players ALWAYS stay visible!
+  // (Dawn and Game Over already render all players in their own grid/standings.)
   if (focusMode) {
     return (
       <div
         ref={containerRef}
         data-testid="seat-table-container"
         data-focus-mode="true"
-        className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-1.5 md:items-center md:justify-center md:px-4 md:py-2"
+        className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-1 md:items-center md:px-4 md:py-2"
       >
+        {!isDawnOrOver && (
+          <FocusPlayerStrip
+            players={players}
+            selfId={selfId}
+            phase={phase}
+            waitingOnPlayerIds={waitingOnPlayerIds}
+            activeActorId={activeActorId}
+            highlightedTargetIds={highlightedSet}
+            isPhone={isPhone}
+            isNarrowPhone={isNarrowPhone}
+            onOpenNotes={onOpenSeatNotes}
+          />
+        )}
         <div
           data-testid="table-center-panel"
-          className="mx-auto flex h-full min-h-0 w-full max-w-2xl flex-1 flex-col overflow-hidden"
+          className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden"
         >
           {centerContent}
         </div>
@@ -737,6 +960,13 @@ export function SeatTable({
                 isTargeted={highlightedSet.has(player.id)}
                 isSelectable={selectableSet.has(player.id)}
                 isSelected={selectedSet.has(player.id)}
+                draftStatus={
+                  isDraftPhase && waitingOnPlayerIds !== undefined
+                    ? waitingSet.has(player.id)
+                      ? 'picking'
+                      : 'done'
+                    : null
+                }
                 notes={notesByPlayerId[player.id]}
                 widthPx={ringLayout.seatW}
                 compactHeight={ringLayout.compactHeight}
@@ -762,7 +992,7 @@ export function SeatTable({
         }
         className={
           isPhone
-            ? 'mx-auto flex min-h-0 w-full flex-1 flex-col justify-center overflow-hidden'
+            ? 'mx-auto flex min-h-0 w-full flex-1 flex-col justify-start overflow-hidden'
             : 'absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden'
         }
       >

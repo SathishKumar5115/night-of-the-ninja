@@ -42,8 +42,27 @@ describe('chooseBotAction (exported view-only bot player)', () => {
           if (!playerNeedsAction(view)) continue;
           const pick = chooseBotAction(view, botSeed);
           botSeed = pick.nextSeed;
-          expect(pick.action).not.toBeNull();
-          const res = applyAction(state, pick.action!, clock);
+          if (!pick.action) {
+            // Only permitted to pass/skip when self was the sole remaining target
+            expect(view.prompt?.kind).toBe('PICK_TARGET');
+            continue;
+          }
+          // Bots must NEVER target themselves on any card
+          if (pick.action.type === 'SELECT_TARGET') {
+            expect(pick.action.targetId).not.toBe(p.id);
+          } else if (pick.action.type === 'SELECT_TWO_TARGETS') {
+            expect(pick.action.targetAId).not.toBe(p.id);
+            expect(pick.action.targetBId).not.toBe(p.id);
+          } else if (pick.action.type === 'SPIRIT_MERCHANT_PEEK') {
+            expect(pick.action.targetId).not.toBe(p.id);
+          } else if (pick.action.type === 'THIEF_STEAL' && pick.action.targetId) {
+            expect(pick.action.targetId).not.toBe(p.id);
+          } else if (pick.action.type === 'SHINOBI_DECIDE') {
+            if (view.prompt?.kind === 'SHINOBI_DECIDE_KILL' && view.prompt.targetId === p.id) {
+              expect(pick.action.kill).toBe(false);
+            }
+          }
+          const res = applyAction(state, pick.action, clock);
           expect(res.ok).toBe(true);
           if (!res.ok) throw new Error(`Illegal bot action: ${res.code} ${res.error}`);
           state = res.state;
@@ -68,6 +87,74 @@ describe('chooseBotAction (exported view-only bot player)', () => {
       expect(state.winnerIds.length).toBeGreaterThanOrEqual(1);
     }
   }, 30_000);
+
+  it('never targets itself when only self is left or when self is in validTargetIds', () => {
+    let state = createInitialGameState({ roomCode: 'SELF', seed: 777 });
+    for (let i = 0; i < 4; i++) {
+      state = applyActionOrThrow(state, {
+        type: 'JOIN_PLAYER',
+        playerId: `p${i + 1}`,
+        name: `Bot ${i + 1}`,
+      });
+      state = applyActionOrThrow(state, { type: 'TOGGLE_LOBBY_READY', playerId: `p${i + 1}` });
+    }
+    state = applyActionOrThrow(state, { type: 'START_GAME', playerId: 'p1' });
+    const baseView = projectStateForPlayer(state, 'p1');
+
+    // 1. PICK_TARGET with self + others -> NEVER picks self across 100 seeds
+    for (let s = 1; s <= 100; s++) {
+      const res = chooseBotAction(
+        {
+          ...baseView,
+          prompt: {
+            kind: 'PICK_TARGET',
+            cardKind: 'SHINOBI',
+            validTargetIds: ['p1', 'p2', 'p3'],
+          },
+        },
+        s * 131,
+      );
+      expect(res.action?.type).toBe('SELECT_TARGET');
+      if (res.action?.type === 'SELECT_TARGET') {
+        expect(res.action.targetId).not.toBe('p1');
+      }
+    }
+
+    // 2. PICK_TARGET with ONLY self -> passes (returns null) instead of killing itself
+    const soleTargetRes = chooseBotAction(
+      {
+        ...baseView,
+        prompt: {
+          kind: 'PICK_TARGET',
+          cardKind: 'BLIND_ASSASSIN',
+          validTargetIds: ['p1'],
+        },
+      },
+      42,
+    );
+    expect(soleTargetRes.action).toBeNull();
+
+    // 3. DECLARE_PHASE when no other living player exists -> passes []
+    const soloDeclareRes = chooseBotAction(
+      {
+        ...baseView,
+        players: baseView.players.map((p) => ({ ...p, alive: p.id === 'p1' })),
+        prompt: {
+          kind: 'DECLARE_PHASE',
+          canAct: true,
+          alreadyDeclared: false,
+          matchingCardIds: ['shinobi-1'],
+        },
+      },
+      42,
+    );
+    expect(soloDeclareRes.action).toEqual({
+      type: 'DECLARE_PHASE_CARDS',
+      playerId: 'p1',
+      cardIds: [],
+      stepId: baseView.stepId,
+    });
+  });
 
   it('supports keepLobbyOrder setting without changing normal shuffled starts', () => {
     let kept = createInitialGameState({

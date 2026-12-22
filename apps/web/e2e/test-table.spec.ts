@@ -377,11 +377,21 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
       timeout: 12_000,
     });
 
-    // Open all 4 Device Preview sizes (admin bar is hidden by default inside previews, with Show admin bar pill!)
+    // Open all 4 Device Preview sizes (admin bar is hidden by default inside previews, scaled to fit with zero scrollbars!)
+    await page.setViewportSize({ width: 1366, height: 768 });
     for (const presetId of ['360x740', '390x844', '768x1024', '1366x768'] as const) {
       await page.getByTestId(`test-preview-${presetId}`).click();
       const modal = page.getByTestId('device-preview-modal');
       await expect(modal).toBeVisible();
+      await expect(page.getByTestId('device-preview-label')).toContainText('%');
+      const noScroll = await modal.evaluate((el) => ({
+        modalScrollH: el.scrollHeight,
+        modalClientH: el.clientHeight,
+        modalScrollW: el.scrollWidth,
+        modalClientW: el.clientWidth,
+      }));
+      expect(noScroll.modalScrollH).toBeLessThanOrEqual(noScroll.modalClientH + 1);
+      expect(noScroll.modalScrollW).toBeLessThanOrEqual(noScroll.modalClientW + 1);
       const frame = page.frameLocator('[data-testid="device-preview-modal"] iframe');
       await expect(frame.getByTestId('show-admin-bar-btn')).toBeVisible({ timeout: 10_000 });
       await expect(frame.getByTestId('test-table-bar')).toHaveCount(0);
@@ -393,6 +403,213 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
       await page.getByTestId('close-device-preview-btn').click();
       await expect(modal).toHaveCount(0);
     }
+
+    await adminCtx.close();
+  });
+
+  test('Troublemaker expose and Blind Assassin kill each mount their reveal card exactly once across phase transitions, with zero duplicate top elimination banner', async ({
+    browser,
+  }) => {
+    const adminCtx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    const page = await adminCtx.newPage();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Sign In / Sign Up' }).click();
+    const authModal = page.getByTestId('auth-modal');
+    await authModal.getByLabel('Username').fill('admin_sensei');
+    await authModal.getByLabel('Password').fill('AdminPass123!');
+    // Try Sign In first (default tab when test 1 already ran); if still not signed in after 3s, switch to Sign Up
+    await authModal.locator('button[type="submit"]').click();
+    const signedIn = await page
+      .getByTestId('create-test-table-btn')
+      .waitFor({ state: 'visible', timeout: 3_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!signedIn) {
+      await authModal.getByRole('button', { name: 'Sign Up', exact: true }).click();
+      await authModal.locator('button[type="submit"]').click();
+    }
+    await expect(page.getByTestId('create-test-table-btn')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('create-test-table-btn').click();
+    await expect(page.getByTestId('test-table-ribbon')).toBeVisible({ timeout: 10_000 });
+
+    // Add 5 bots (6 players total)
+    const addBotBtn = page.getByTestId('test-add-bot-btn');
+    for (let i = 0; i < 5; i++) {
+      await addBotBtn.click();
+      await page.waitForTimeout(100);
+    }
+    await page.getByTestId('lobby-ready-toggle').click();
+    await page.getByRole('button', { name: /^Start Game$/ }).click();
+    await expect(page.getByTestId('test-table-bar')).toBeVisible({ timeout: 10_000 });
+
+    // Install DOM MutationObserver to track every mount of peek-result-card, kill-moment-card, and Elimination toasts
+    await page.evaluate(() => {
+      const stats = {
+        peekMounts: {} as Record<string, number>,
+        killMounts: {} as Record<string, number>,
+        elimToasts: 0,
+      };
+      (window as unknown as { __momentAudit: typeof stats }).__momentAudit = stats;
+
+      const scanNode = (node: Node) => {
+        if (!(node instanceof Element)) return;
+        const checkEl = (el: Element) => {
+          const tid = el.getAttribute('data-testid');
+          const mid = el.getAttribute('data-moment-id') ?? 'unknown';
+          if (tid === 'peek-result-card') {
+            stats.peekMounts[mid] = (stats.peekMounts[mid] ?? 0) + 1;
+          } else if (tid === 'kill-moment-card') {
+            stats.killMounts[mid] = (stats.killMounts[mid] ?? 0) + 1;
+          } else if (tid === 'event-toast' && /elimination/i.test(el.textContent ?? '')) {
+            stats.elimToasts += 1;
+          }
+        };
+        checkEl(node);
+        node.querySelectorAll('[data-testid="peek-result-card"],[data-testid="kill-moment-card"],[data-testid="event-toast"]').forEach(checkEl);
+      };
+
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          m.addedNodes.forEach(scanNode);
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+
+    // Put all bots on MANUAL so we can steer Troublemaker expose + Blind Assassin kill deterministically
+    const botModes = page.locator('[data-testid^="test-bot-mode-"]');
+    const botCount = await botModes.count();
+    for (let i = 0; i < botCount; i++) {
+      const btn = botModes.nth(i);
+      if ((await btn.innerText()).trim() === 'Auto') {
+        await btn.click();
+        await page.waitForTimeout(60);
+      }
+    }
+
+    let sawTroublemakerExpose = false;
+    let sawBlindAssassinKill = false;
+
+    // Play up to 3 rounds steering Troublemaker & Blind Assassin whenever offered in draft
+    for (let step = 0; step < 260 && (!sawTroublemakerExpose || !sawBlindAssassinKill); step++) {
+      const state = await page.evaluate(() => {
+        const hook = (window as unknown as { __notnTest?: { view?: { phase: string; nightStep: string | null; prompt?: { kind: string; cardKind?: string; validTargetIds?: string[]; matchingCardIds?: string[]; playableReactionCardIds?: string[] }; self?: { id: string; draftPack?: { id: string; kind: string }[]; hand?: { id: string; kind: string }[] } } } }).__notnTest;
+        return hook?.view ?? null;
+      });
+      if (!state) {
+        await page.waitForTimeout(100);
+        continue;
+      }
+
+      const pr = state.prompt;
+      if (state.phase === 'GAME_OVER') break;
+
+      if (pr?.kind === 'HOUSE_VIEW') {
+        const btn = page.getByTestId('prompt-primary-btn');
+        if (await btn.isEnabled().catch(() => false)) {
+          await btn.click();
+          await page.waitForTimeout(100);
+          continue;
+        }
+      } else if (pr?.kind === 'DRAFT_PICK') {
+        const pack = state.self?.draftPack ?? [];
+        const preferred =
+          (!sawTroublemakerExpose && pack.find((c) => c.kind === 'TROUBLEMAKER')) ||
+          (!sawBlindAssassinKill && pack.find((c) => c.kind === 'BLIND_ASSASSIN')) ||
+          pack[0];
+        if (preferred) {
+          const cardEl = page.locator(`[data-testid="draft-card-row"] [data-card-kind="${preferred.kind}"]`).first();
+          if (await cardEl.isVisible().catch(() => false)) {
+            await cardEl.click();
+            await page.waitForTimeout(60);
+            await page.getByTestId('prompt-primary-btn').click();
+            await page.waitForTimeout(100);
+            continue;
+          }
+        }
+      } else if (pr?.kind === 'DECLARE_PHASE') {
+        const hand = state.self?.hand ?? [];
+        const matching = hand.filter((c) => (pr.matchingCardIds ?? []).includes(c.id));
+        const wanted =
+          matching.find((c) => c.kind === 'TROUBLEMAKER') ||
+          matching.find((c) => c.kind === 'BLIND_ASSASSIN');
+        if (wanted) {
+          const cardEl = page.locator(`[data-testid="declare-card-row"] [data-card-kind="${wanted.kind}"]`).first();
+          if (await cardEl.isVisible().catch(() => false)) {
+            const isSel = await cardEl.getAttribute('data-selected');
+            if (isSel !== 'true') {
+              await cardEl.click();
+              await page.waitForTimeout(60);
+            }
+            await page.getByTestId('prompt-confirm-card-btn').click();
+            await page.waitForTimeout(120);
+            continue;
+          }
+        }
+        const passBtn = page.getByTestId('prompt-primary-btn');
+        if (await passBtn.isVisible().catch(() => false)) {
+          await passBtn.click();
+          await page.waitForTimeout(100);
+          continue;
+        }
+      } else if (pr?.kind === 'PICK_TARGET') {
+        const targetId = (pr.validTargetIds ?? []).find((id) => id !== state.self?.id) ?? pr.validTargetIds?.[0];
+        if (targetId) {
+          const targetSeatIdx = await page.evaluate((tid) => {
+            const hook = (window as unknown as { __notnTest?: { view?: { players: { id: string; seat: number }[] } } }).__notnTest;
+            return hook?.view?.players.find((p) => p.id === tid)?.seat ?? -1;
+          }, targetId);
+          if (targetSeatIdx >= 0) {
+            await page.getByTestId(`desktop-seat-${targetSeatIdx}`).click();
+            await page.waitForTimeout(80);
+            await page.getByTestId('prompt-primary-btn').click();
+            if (pr.cardKind === 'BLIND_ASSASSIN') {
+              sawBlindAssassinKill = true;
+            }
+            await page.waitForTimeout(200);
+            continue;
+          }
+        }
+      } else if (pr?.kind === 'DECIDE_REVEAL') {
+        // Troublemaker Expose!
+        await page.getByTestId('prompt-primary-btn').click();
+        sawTroublemakerExpose = true;
+        // Wait across the PHASE_END -> ANNOUNCE transition (~2.2s) to prove peek-result-card NEVER remounts!
+        await page.waitForTimeout(2_300);
+        const gotIt = page.getByTestId('dismiss-peek-btn');
+        if (await gotIt.isVisible().catch(() => false)) {
+          await gotIt.click();
+        }
+        continue;
+      } else if (pr?.kind === 'REACT_TO_KILL') {
+        await page.getByTestId('prompt-primary-btn').click();
+        // Wait across the PHASE_END -> ANNOUNCE transition (~2.3s) to prove kill-moment-card NEVER remounts!
+        await page.waitForTimeout(2_300);
+        continue;
+      } else if (await page.getByTestId('dismiss-recap-btn').isVisible().catch(() => false)) {
+        await page.getByTestId('dismiss-recap-btn').click();
+        await page.waitForTimeout(200);
+        continue;
+      }
+
+      await page.waitForTimeout(180);
+    }
+
+    const audit = await page.evaluate(
+      () => (window as unknown as { __momentAudit: { peekMounts: Record<string, number>; killMounts: Record<string, number>; elimToasts: number } }).__momentAudit,
+    );
+
+    expect(sawTroublemakerExpose || sawBlindAssassinKill).toBe(true);
+    // Every single peek moment mounted AT MOST ONCE (never remounted on phase transition!)
+    for (const [id, count] of Object.entries(audit.peekMounts)) {
+      expect(count, `peek moment ${id} mounted ${count} times`).toBe(1);
+    }
+    // Every single kill moment mounted AT MOST ONCE (never remounted on phase transition!)
+    for (const [id, count] of Object.entries(audit.killMounts)) {
+      expect(count, `kill moment ${id} mounted ${count} times`).toBe(1);
+    }
+    // Zero duplicate top Elimination banners!
+    expect(audit.elimToasts).toBe(0);
 
     await adminCtx.close();
   });

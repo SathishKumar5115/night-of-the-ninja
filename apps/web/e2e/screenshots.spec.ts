@@ -844,6 +844,86 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await expect(page.getByTestId('peek-result-card')).toHaveCount(0);
   });
 
+  test('Prompt 08: Brush font renders player names in sans font, focus player strip stays visible, washi discs, waiting tracker, and Dawn reveal grid', async ({
+    page,
+  }) => {
+    // 1. With Brush selected (default), player name inside brush title renders in sans font
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?demo=night-waiting', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+
+    const fontCheck = await page.evaluate(() => {
+      const h2 = document.querySelector('[data-testid="waiting-action-panel"] h2.font-brush');
+      const plainSpan = h2?.querySelector('[data-brush-plain="true"]');
+      return {
+        h2Text: h2?.textContent?.trim() ?? '',
+        h2Font: h2 ? getComputedStyle(h2).fontFamily : '',
+        spanText: plainSpan?.textContent?.trim() ?? '',
+        spanFont: plainSpan ? getComputedStyle(plainSpan).fontFamily : '',
+      };
+    });
+    expect(fontCheck.h2Text).toBe('Waiting for Aiko');
+    expect(fontCheck.h2Font).toContain('Yuji Boku');
+    expect(fontCheck.spanText).toBe('Aiko');
+    expect(fontCheck.spanFont).toContain('Plus Jakarta Sans');
+    expect(fontCheck.spanFont).not.toContain('Yuji Boku');
+
+    // Waiting panel shows Night Phase Tracker, face-up played card (Shapeshifter), and upcoming phase hint
+    await expect(page.getByTestId('night-phase-tracker')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="waiting-action-panel"] [data-card-kind="SHAPESHIFTER"]'),
+    ).toBeVisible();
+    await expect(page.getByTestId('upcoming-phase-hint')).toHaveText(
+      'Your Shinobi acts in phase 5',
+    );
+
+    // Washi paper backing behind standee discs (#eae0cc = rgb(234, 224, 204))
+    const washiBg = await page.evaluate(() => {
+      const backing = document.querySelector('[data-testid="standee-washi-backing"] > div');
+      return backing ? getComputedStyle(backing).backgroundColor : '';
+    });
+    expect(washiBg).toBe('rgb(234, 224, 204)');
+
+    // 2. Focus player strip stays visible in 1 non-scrolling row on phone & tablet draft, tapping opens notes
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/?demo=draft', { waitUntil: 'networkidle' });
+      await page.waitForTimeout(250);
+      const strip = page.getByTestId('focus-player-strip');
+      await expect(strip).toBeVisible();
+      const stripMetrics = await strip.evaluate((el) => {
+        const items = Array.from(el.querySelectorAll('button[data-testid^="strip-player-"]'));
+        const tops = items.map((it) => Math.round(it.getBoundingClientRect().top));
+        return {
+          count: items.length,
+          scrollW: el.scrollWidth,
+          clientW: el.clientWidth,
+          minTop: Math.min(...tops),
+          maxTop: Math.max(...tops),
+        };
+      });
+      expect(stripMetrics.count).toBe(7);
+      expect(stripMetrics.scrollW).toBeLessThanOrEqual(stripMetrics.clientW + 1);
+      expect(stripMetrics.maxTop - stripMetrics.minTop).toBeLessThanOrEqual(4);
+    }
+
+    // Tapping a player in the strip opens their seat notes modal
+    await page.getByTestId('strip-player-1').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+
+    // 3. Dawn shows Brush headline, House reveal tile grid for all players, and all deaths
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?demo=house-reveal', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId('dawn-headline')).toContainText('House Lotus wins round 2');
+    await expect(page.locator('[data-testid^="dawn-tile-"]')).toHaveCount(7);
+    await expect(page.getByTestId('dawn-recap-events')).toContainText('Ren judged Sora');
+    await expect(page.getByTestId('dawn-recap-events')).toContainText('Kenji killed Aiko');
+  });
+
   for (const vp of DESKTOP_VIEWPORTS) {
     for (const sc of DESKTOP_PLAYER_SCREENS) {
       test(`desktop/tablet ${vp.width}x${vp.height} (${sc.players}p ${sc.id}): zero scroll, zero seat overlap & main button visible`, async ({

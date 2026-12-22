@@ -63,6 +63,16 @@ export function chooseBotAction(
 
     case 'DECLARE_PHASE': {
       const matching = prompt.matchingCardIds;
+      const otherLivingPlayers = view.players.filter(
+        (p) => p.alive && p.id !== playerId,
+      );
+      // Never declare a kill/target card if no other living player exists (would force self-targeting)
+      if (otherLivingPlayers.length === 0) {
+        return {
+          action: { type: 'DECLARE_PHASE_CARDS', playerId, cardIds: [], stepId },
+          nextSeed: seed,
+        };
+      }
       const chosen: string[] = [];
       for (const id of matching) {
         // 75% chance to play each matching card so cards see lively action
@@ -77,14 +87,16 @@ export function chooseBotAction(
     }
 
     case 'PICK_TARGET': {
-      if (prompt.validTargetIds.length === 0) return { action: null, nextSeed: seed };
-      const idx = nextInt(seed, prompt.validTargetIds.length);
+      // Bots never target themselves (Blind Assassin, Shinobi, Judge, Spy, Mystic, Troublemaker)
+      const nonSelfTargets = prompt.validTargetIds.filter((id) => id !== playerId);
+      if (nonSelfTargets.length === 0) return { action: null, nextSeed: seed };
+      const idx = nextInt(seed, nonSelfTargets.length);
       seed = idx.nextSeed;
       return {
         action: {
           type: 'SELECT_TARGET',
           playerId,
-          targetId: prompt.validTargetIds[idx.value]!,
+          targetId: nonSelfTargets[idx.value]!,
           stepId,
         },
         nextSeed: seed,
@@ -92,8 +104,9 @@ export function chooseBotAction(
     }
 
     case 'PICK_TWO_TARGETS': {
-      if (prompt.validTargetIds.length < 2) return { action: null, nextSeed: seed };
-      const pool = [...prompt.validTargetIds];
+      // Bots never include themselves in Shapeshifter peek/swap
+      const pool = prompt.validTargetIds.filter((id) => id !== playerId);
+      if (pool.length < 2) return { action: null, nextSeed: seed };
       const idxA = nextInt(seed, pool.length);
       seed = idxA.nextSeed;
       const [targetAId] = pool.splice(idxA.value, 1);
@@ -161,10 +174,11 @@ export function chooseBotAction(
     }
 
     case 'SPIRIT_MERCHANT_PEEK': {
-      if (prompt.validTargetIds.length === 0) return { action: null, nextSeed: seed };
-      const tIdx = nextInt(seed, prompt.validTargetIds.length);
+      const nonSelfTargets = prompt.validTargetIds.filter((id) => id !== playerId);
+      if (nonSelfTargets.length === 0) return { action: null, nextSeed: seed };
+      const tIdx = nextInt(seed, nonSelfTargets.length);
       seed = tIdx.nextSeed;
-      const targetId = prompt.validTargetIds[tIdx.value]!;
+      const targetId = nonSelfTargets[tIdx.value]!;
       const targetPub = view.players.find((p) => p.id === targetId);
       const canPeekToken = (targetPub?.tokenCount ?? 0) > 0;
       const r = nextInt(seed, 2);
@@ -223,17 +237,18 @@ export function chooseBotAction(
     }
 
     case 'THIEF_STEAL': {
+      const nonSelfTargets = prompt.validTargetIds.filter((id) => id !== playerId);
       const r = nextInt(seed, 4);
       seed = r.nextSeed;
-      if (r.value === 0 || prompt.validTargetIds.length === 0) {
+      if (r.value === 0 || nonSelfTargets.length === 0) {
         return {
           action: { type: 'THIEF_STEAL', playerId, targetId: null, stepId },
           nextSeed: seed,
         };
       }
-      const tIdx = nextInt(seed, prompt.validTargetIds.length);
+      const tIdx = nextInt(seed, nonSelfTargets.length);
       seed = tIdx.nextSeed;
-      const targetId = prompt.validTargetIds[tIdx.value]!;
+      const targetId = nonSelfTargets[tIdx.value]!;
       const targetPub = view.players.find((p) => p.id === targetId);
       const tokCount = Math.max(1, targetPub?.tokenCount ?? 1);
       const tokIdx = nextInt(seed, tokCount);
@@ -251,6 +266,13 @@ export function chooseBotAction(
     }
 
     case 'SHINOBI_DECIDE_KILL': {
+      // Defensive guard: a bot must never choose to kill itself
+      if (prompt.targetId === playerId) {
+        return {
+          action: { type: 'SHINOBI_DECIDE', playerId, kill: false, stepId },
+          nextSeed: seed,
+        };
+      }
       const r = nextInt(seed, 2);
       seed = r.nextSeed;
       return {

@@ -7,6 +7,8 @@ import type {
   PlayerGameView,
   PlayerKnowledgeEntry,
   PublicLogEntry,
+  PublicPlayerView,
+  RoundSummary,
   TestTableMeta,
 } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
@@ -37,7 +39,11 @@ import {
 } from '../lib/theme.js';
 import { CardExplainModal } from './CardExplainModal.js';
 import { NinjaCardFrame } from './CardFrame.js';
-import { CenterPrompt, type KillMomentNotice } from './CenterPrompt.js';
+import {
+  CenterPrompt,
+  DawnRecapBody,
+  type KillMomentNotice,
+} from './CenterPrompt.js';
 import { CountdownRing } from './CountdownRing.js';
 import { EventToast } from './EventToast.js';
 import { IntelDrawer } from './IntelDrawer.js';
@@ -220,6 +226,38 @@ function IntelEyeIcon({ className = 'h-4 w-4' }: { className?: string }) {
   );
 }
 
+function getShownMomentsStorageKey(roomCode: string, playerId: string | null): string {
+  return `notn:shown-moments:${roomCode}:${playerId ?? 'spectator'}`;
+}
+
+function loadShownMomentIds(roomCode: string, playerId: string | null): Set<string> {
+  if (typeof window === 'undefined' || roomCode === 'NINJ') return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(getShownMomentsStorageKey(roomCode, playerId));
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function persistShownMomentIds(
+  roomCode: string,
+  playerId: string | null,
+  ids: Set<string>,
+): void {
+  if (typeof window === 'undefined' || roomCode === 'NINJ') return;
+  try {
+    window.sessionStorage.setItem(
+      getShownMomentsStorageKey(roomCode, playerId),
+      JSON.stringify(Array.from(ids).slice(-250)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function isCompletedPeek(entry: PlayerKnowledgeEntry): boolean {
   if (entry.kind === 'SPY_PEEK' || entry.kind === 'MYSTIC_PEEK') return true;
   if (entry.kind === 'SPIRIT_MERCHANT_HOUSE' || entry.kind === 'SPIRIT_MERCHANT_TOKEN') {
@@ -286,6 +324,24 @@ export function GameTable({
   // "Last night" recap card state (filtered to kills, saves, honor, revealed Houses & private intel only!)
   const [recapDismissedRound, setRecapDismissedRound] = useState<number | null>(null);
   const [recapModalOpen, setRecapModalOpen] = useState(false);
+  const [savedRoundSnapshot, setSavedRoundSnapshot] = useState<{
+    round: number;
+    summary: RoundSummary | null;
+    players: PublicPlayerView[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      (view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING') &&
+      view.lastRoundSummary
+    ) {
+      setSavedRoundSnapshot({
+        round: view.roundNumber,
+        summary: view.lastRoundSummary,
+        players: view.players,
+      });
+    }
+  }, [view.phase, view.roundNumber, view.lastRoundSummary, view.players]);
 
   const lastCompletedNight = useMemo<{ round: number; events: PublicLogEntry[] }>(() => {
     const isDawnNow =
@@ -304,11 +360,13 @@ export function GameTable({
   const isDawnRecapPhase = view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING';
   const showCenterNightRecap =
     isDawnRecapPhase &&
-    lastCompletedNight.events.length > 0 &&
+    (lastCompletedNight.events.length > 0 || view.lastRoundSummary !== null) &&
     recapDismissedRound !== lastCompletedNight.round;
 
   const canReopenNightRecap =
-    lastCompletedNight.events.length > 0 &&
+    (lastCompletedNight.events.length > 0 ||
+      savedRoundSnapshot?.round === lastCompletedNight.round) &&
+    lastCompletedNight.round > 0 &&
     view.phase !== 'GAME_OVER' &&
     (!isDawnRecapPhase || recapDismissedRound === lastCompletedNight.round);
 
@@ -321,7 +379,18 @@ export function GameTable({
     }
   }, [view.roundNumber]);
 
-  // Detect newly resolved private peeks to pop the ONUW-style Peek Result card
+  // Persistent per-client shown moment registry (prevents duplicate mounts across phase changes, reconnects, or re-renders)
+  const shownMomentKey = `${view.roomCode}:${playerId ?? 'spectator'}`;
+  const shownMomentsKeyRef = useRef<string>(shownMomentKey);
+  const shownMomentsRef = useRef<Set<string>>(
+    loadShownMomentIds(view.roomCode, playerId),
+  );
+  if (shownMomentsKeyRef.current !== shownMomentKey) {
+    shownMomentsKeyRef.current = shownMomentKey;
+    shownMomentsRef.current = loadShownMomentIds(view.roomCode, playerId);
+  }
+
+  // Detect newly resolved private peeks to pop the ONUW-style Peek Result card ONCE per knowledge id
   const seenKnowledgeIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     const list = view.self?.knowledge ?? [];
@@ -331,26 +400,35 @@ export function GameTable({
     }
     let newest: PlayerKnowledgeEntry | null = null;
     for (const k of list) {
-      if (isCompletedPeek(k) && !seenKnowledgeIdsRef.current.has(k.id)) {
+      if (!isCompletedPeek(k)) continue;
+      const momentId = `peek:${k.id}`;
+      if (
+        !seenKnowledgeIdsRef.current.has(k.id) &&
+        !shownMomentsRef.current.has(momentId)
+      ) {
         seenKnowledgeIdsRef.current.add(k.id);
+        shownMomentsRef.current.add(momentId);
+        persistShownMomentIds(view.roomCode, playerId, shownMomentsRef.current);
         newest = k;
       }
     }
     if (newest) {
       setActivePeekResult(newest);
     }
-  }, [view.self?.knowledge]);
+  }, [view.self?.knowledge, view.roomCode, playerId]);
 
-  // Clear peek/kill moments automatically if the player's own turn arrives on a new step
+  // Clear peek/kill moments automatically when the player's own turn arrives or Dawn/Game Over begins
   const myTurn = isPlayerActionNeeded(view);
+  const isDawnOrOver =
+    view.phase === 'HOUSE_REVEAL' || view.phase === 'SCORING' || view.phase === 'GAME_OVER';
   useEffect(() => {
-    if (myTurn) {
+    if (myTurn || isDawnOrOver) {
       setActivePeekResult(null);
       setActiveKillMoment(null);
     }
-  }, [myTurn, view.stepId]);
+  }, [myTurn, isDawnOrOver, view.stepId]);
 
-  // Queue kills & honor toasts, and show the 2-second crimson Kill Moment card on live kills
+  // Queue Honor toasts, and show the 2-second crimson Kill Moment card ONCE per log event id
   const seenLogIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (seenLogIdsRef.current === null) {
@@ -364,7 +442,10 @@ export function GameTable({
         seenLogIdsRef.current.add(entry.id);
         const notice = classifyToastEvent(entry);
         if (notice) incoming.push(notice);
-        if (isKillLog(entry)) {
+        const killMomentId = `kill:${entry.id}`;
+        if (isKillLog(entry) && !shownMomentsRef.current.has(killMomentId)) {
+          shownMomentsRef.current.add(killMomentId);
+          persistShownMomentIds(view.roomCode, playerId, shownMomentsRef.current);
           latestKill = { id: entry.id, text: formatCompactLog(entry) };
         }
       }
@@ -375,7 +456,7 @@ export function GameTable({
     if (latestKill) {
       setActiveKillMoment(latestKill);
     }
-  }, [view.log]);
+  }, [view.log, view.roomCode, playerId]);
 
   // Auto-dismiss Kill Moment card after 2 seconds (unless opened via demo fixture)
   useEffect(() => {
@@ -925,6 +1006,8 @@ export function GameTable({
           players={view.players}
           selfId={playerId}
           hostId={view.hostId}
+          phase={view.phase}
+          waitingOnPlayerIds={view.submissionProgress?.waitingOnPlayerIds}
           focusMode={tableFocusMode}
           activeActorId={activeActorId}
           highlightedTargetIds={highlightedTargetIds}
@@ -1132,7 +1215,7 @@ export function GameTable({
       />
 
       {/* Reopened "Last night" recap modal when viewed outside Dawn */}
-      {recapModalOpen && lastCompletedNight.events.length > 0 && (
+      {recapModalOpen && lastCompletedNight.round > 0 && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1146,42 +1229,24 @@ export function GameTable({
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2 }}
             onClick={(e) => e.stopPropagation()}
-            className="paper-panel paper-deckled w-full max-w-md space-y-3 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-4 text-left"
+            className="w-full max-w-2xl max-h-[85dvh] overflow-hidden"
           >
-            <div className="relative flex items-center justify-between border-b border-night-rim/50 pb-2">
-              <div>
-                <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
-                  Round {lastCompletedNight.round} · Night Recap
-                </p>
-                <h2 className="font-brush text-xl text-moon-cream">Last Night</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRecapModalOpen(false)}
-                className="btn-seal min-h-[40px] px-4 py-1 text-xs"
-              >
-                Got it
-              </button>
-            </div>
-            <ol className="relative max-h-[55dvh] space-y-1.5 overflow-y-auto pr-1 text-xs">
-              {lastCompletedNight.events.map((entry) => (
-                <li
-                  key={entry.id}
-                  className={`rounded-lg border px-2.5 py-1.5 leading-snug ${
-                    entry.isPrivate
-                      ? 'border-gold-seal/55 bg-night-slate/92 text-moon-cream'
-                      : 'border-night-rim/40 bg-night-deep/60 text-moon-muted'
-                  }`}
-                >
-                  {entry.isPrivate && (
-                    <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                      Private
-                    </span>
-                  )}
-                  <span>{formatCompactLog(entry)}</span>
-                </li>
-              ))}
-            </ol>
+            <DawnRecapBody
+              roundNumber={lastCompletedNight.round}
+              players={
+                savedRoundSnapshot?.round === lastCompletedNight.round
+                  ? savedRoundSnapshot.players
+                  : view.players
+              }
+              summary={
+                savedRoundSnapshot?.round === lastCompletedNight.round
+                  ? savedRoundSnapshot.summary
+                  : view.lastRoundSummary
+              }
+              events={lastCompletedNight.events}
+              isPhone={isPhone}
+              onDismiss={() => setRecapModalOpen(false)}
+            />
           </motion.div>
         </div>
       )}
