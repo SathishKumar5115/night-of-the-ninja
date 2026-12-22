@@ -1,22 +1,50 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { motion } from 'motion/react';
 import type { GamePhase, PublicPlayerView } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import {
   formatGuessLabel,
+  formatHouseShort,
   guessBadgeClass,
-  type PlayerStripRing,
+  houseDotColorClass,
+  houseTextColorClass,
+  type HouseIntelBadge,
   type SeatNotesSummary,
 } from '../lib/seat-notes.js';
 import {
   buildResponsiveSrcSet,
   CATEGORY_STYLES,
   formatCardLabel,
-  formatHouse,
   getStandeeArtBase,
-  houseBadgeClass,
 } from '../lib/theme.js';
-import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
+import {
+  CategoryIcon,
+  CrossedEyeIcon,
+  HouseIcon,
+  OpenEyeIcon,
+  ShurikenTokenIcon,
+} from './PhaseIcon.js';
+
+export interface CenterBoxBounds {
+  maxW: number;
+  maxH: number;
+}
+
+export const CenterBoxContext = createContext<CenterBoxBounds | null>(null);
+
+export function useCenterBoxBounds(): CenterBoxBounds | null {
+  return useContext(CenterBoxContext);
+}
+
+const ACTING_GLOW_SHADOW =
+  '0 0 0 3px rgba(221,192,125,0.2), 0 0 14px 3px rgba(221,192,125,0.55)';
 
 interface SeatTableProps {
   players: PublicPlayerView[];
@@ -75,41 +103,167 @@ function HostCrownIcon({ className = 'h-3 w-3' }: { className?: string }) {
   );
 }
 
-export function getStripRingClasses(
-  stripRing: PlayerStripRing | undefined,
-  isSelf: boolean,
-  alive: boolean,
-): { ringClass: string; dashedRingClass: string } {
-  if (isSelf) {
-    return {
-      ringClass: alive ? 'ring-2 ring-gold-bright' : 'ring-1 ring-gold-seal/60',
-      dashedRingClass: '',
-    };
+type PlayerStatusKind = 'out' | 'acting' | 'target' | 'deciding' | 'idle';
+
+function resolvePlayerStatus(opts: {
+  alive: boolean;
+  isActor: boolean;
+  isTargeted: boolean;
+  isDeciding: boolean;
+}): PlayerStatusKind {
+  if (!opts.alive) return 'out';
+  if (opts.isTargeted) return 'target';
+  if (opts.isActor) return 'acting';
+  if (opts.isDeciding) return 'deciding';
+  return 'idle';
+}
+
+function buildSeatAriaLabel(opts: {
+  player: PublicPlayerView;
+  isSelf: boolean;
+  status: PlayerStatusKind;
+  houseIntel: HouseIntelBadge | null;
+}): string {
+  const parts: string[] = [opts.player.name];
+  if (opts.isSelf) parts.push('you');
+  if (opts.status === 'out') parts.push('out');
+  else if (opts.status === 'acting') parts.push('playing');
+  else if (opts.status === 'target') parts.push('target');
+  else if (opts.status === 'deciding') parts.push('still choosing');
+
+  if (opts.houseIntel) {
+    parts.push(formatHouseShort(opts.houseIntel.houseCard));
+    parts.push(
+      opts.houseIntel.visibility === 'public'
+        ? 'everyone knows'
+        : 'only you know',
+    );
   }
-  if (!stripRing || stripRing.style === 'none') {
-    return { ringClass: '', dashedRingClass: '' };
+  if (opts.player.playedCards.length > 0) {
+    parts.push(
+      `played ${opts.player.playedCards.map((c) => formatCardLabel(c)).join(', ')}`,
+    );
   }
-  if (stripRing.style === 'solid') {
-    const color =
-      stripRing.house === 'LOTUS'
-        ? 'ring-2 ring-sky-400'
-        : stripRing.house === 'CRANE'
-          ? 'ring-2 ring-rose-400'
-          : stripRing.house === 'RONIN'
-            ? 'ring-2 ring-purple-400'
-            : 'ring-2 ring-gold-bright';
-    return { ringClass: color, dashedRingClass: '' };
+  return parts.join(', ');
+}
+
+function HouseEyeBadge({
+  seat,
+  intel,
+  compact = false,
+  size = 'strip',
+}: {
+  seat: number;
+  intel: HouseIntelBadge;
+  compact?: boolean;
+  size?: 'strip' | 'desktop';
+}) {
+  const colorClass = houseTextColorClass(intel.houseCard.house);
+  const EyeIcon =
+    intel.visibility === 'public' ? OpenEyeIcon : CrossedEyeIcon;
+
+  if (compact) {
+    return (
+      <span
+        data-testid={`seat-eye-badge-${seat}`}
+        data-eye-visibility={intel.visibility}
+        data-house={intel.houseCard.house}
+        className={`inline-flex max-w-full items-center justify-center gap-0.5 leading-none ${colorClass}`}
+      >
+        <EyeIcon className="h-[9px] w-[9px] shrink-0" />
+        <span
+          aria-hidden="true"
+          className={`h-[7px] w-[7px] shrink-0 rounded-full ${houseDotColorClass(
+            intel.houseCard.house,
+          )}`}
+        />
+        {intel.houseCard.rank !== null && (
+          <span className="text-[9px] font-bold leading-none">
+            {intel.houseCard.rank}
+          </span>
+        )}
+      </span>
+    );
   }
-  // dashed = only you know something about this player
-  const dashedColor =
-    stripRing.house === 'LOTUS'
-      ? 'border-sky-400'
-      : stripRing.house === 'CRANE'
-        ? 'border-rose-400'
-        : stripRing.house === 'RONIN'
-          ? 'border-purple-400'
-          : 'border-gold-bright';
-  return { ringClass: '', dashedRingClass: dashedColor };
+
+  return (
+    <span
+      data-testid={`seat-eye-badge-${seat}`}
+      data-eye-visibility={intel.visibility}
+      data-house={intel.houseCard.house}
+      className={`inline-flex max-w-full items-center gap-1 whitespace-nowrap font-bold leading-none ${
+        size === 'desktop' ? 'text-[11px]' : 'text-[10px]'
+      } ${colorClass}`}
+    >
+      <EyeIcon
+        className={
+          size === 'desktop' ? 'h-3 w-3 shrink-0' : 'h-[10px] w-[10px] shrink-0'
+        }
+      />
+      <span>{formatHouseShort(intel.houseCard)}</span>
+    </span>
+  );
+}
+
+function PlayedCardsChips({
+  seat,
+  cards,
+  variant,
+}: {
+  seat: number;
+  cards: PublicPlayerView['playedCards'];
+  variant: 'compact-dot' | 'strip' | 'desktop';
+}) {
+  if (cards.length === 0) return null;
+  const shown = cards.slice(0, 3);
+
+  if (variant === 'compact-dot') {
+    return (
+      <div
+        data-testid={`seat-played-cards-${seat}`}
+        className="flex items-center justify-center gap-0.5"
+      >
+        {shown.map((c, idx) => (
+          <span
+            key={c.id}
+            data-testid={`seat-played-card-${seat}-${idx}`}
+            data-card-kind={c.kind}
+            title={formatCardLabel(c)}
+            style={{ backgroundColor: CATEGORY_STYLES[c.category].accentHex }}
+            className="h-[6px] w-[6px] shrink-0 rounded-[1.5px]"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const chipSize =
+    variant === 'desktop' ? 'h-[18px] w-[18px]' : 'h-4 w-4';
+  const iconSize = variant === 'desktop' ? 'h-3 w-3' : 'h-2.5 w-2.5';
+
+  return (
+    <div
+      data-testid={`seat-played-cards-${seat}`}
+      className={`flex flex-nowrap items-center gap-1 ${
+        variant === 'strip' ? 'justify-center' : 'justify-start'
+      }`}
+    >
+      {shown.map((c, idx) => {
+        const style = CATEGORY_STYLES[c.category];
+        return (
+          <span
+            key={c.id}
+            data-testid={`seat-played-card-${seat}-${idx}`}
+            data-card-kind={c.kind}
+            title={formatCardLabel(c)}
+            className={`inline-flex shrink-0 items-center justify-center rounded border ${chipSize} ${style.badge}`}
+          >
+            <CategoryIcon category={c.category} className={iconSize} />
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 export function StandeeFigure({
@@ -118,16 +272,18 @@ export function StandeeFigure({
   sizeClass,
   shape = 'square',
   ringClass = '',
-  dashedRingClass = '',
+  glowShadow,
   showDeadCross = false,
+  topRightBadge,
 }: {
   standeeIndex: number;
   alive: boolean;
   sizeClass: string;
   shape?: 'square' | 'circle';
   ringClass?: string;
-  dashedRingClass?: string;
+  glowShadow?: string;
   showDeadCross?: boolean;
+  topRightBadge?: ReactNode;
 }) {
   const artBase = getStandeeArtBase(standeeIndex);
   const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-lg';
@@ -138,6 +294,7 @@ export function StandeeFigure({
       className={`relative flex shrink-0 items-center justify-center transition-colors ${sizeClass}`}
     >
       <div
+        style={glowShadow ? { boxShadow: glowShadow } : undefined}
         className={`relative flex h-full w-full items-center justify-center overflow-hidden border p-0.5 ${shapeClass} ${
           alive
             ? 'border-washi-edge bg-washi-base shadow-[inset_0_1px_2px_rgba(255,255,255,0.45),0_2px_6px_rgba(6,11,20,0.45)]'
@@ -161,12 +318,10 @@ export function StandeeFigure({
           className="h-full w-full object-contain drop-shadow-[0_1px_2px_rgba(23,35,54,0.45)]"
         />
       </div>
-      {dashedRingClass && (
-        <span
-          aria-hidden="true"
-          data-testid="standee-dashed-ring"
-          className={`pointer-events-none absolute -inset-[3px] border-2 border-dashed ${shapeClass} ${dashedRingClass}`}
-        />
+      {topRightBadge && (
+        <div className="pointer-events-none absolute -top-1 -right-1 z-10">
+          {topRightBadge}
+        </div>
       )}
       {!alive && showDeadCross && (
         <span
@@ -183,7 +338,9 @@ export function StandeeFigure({
 /**
  * Compact 1-row player strip shown at the top of the table on phones (< 768px)
  * and tablets/small laptops (768–1279px) whenever focus mode hides the seat ring/grid.
- * Never wraps, never scrolls; tapping any player opens their seat notes modal.
+ * - Status ONLY on rings & dimming (gold+glow = acting, crimson = target, dimmed = deciding, grey+x = out).
+ * - Intel ONLY via eye badges (open eye = everyone knows, crossed eye = only you know) + played card chips.
+ * - Never wraps columns, never scrolls; tapping any player opens their player bottom sheet.
  */
 function FocusPlayerStrip({
   players,
@@ -211,29 +368,25 @@ function FocusPlayerStrip({
   const waitingSet = new Set(waitingOnPlayerIds ?? []);
   const isDraftPhase = phase === 'DRAFT_PICK_1' || phase === 'DRAFT_PICK_2';
   const isHouseView = phase === 'HOUSE_VIEW';
-  const crowdedPhone = isPhone && players.length >= 9 && isNarrowPhone;
+  // Prompt 10 crowded threshold: 7+ players on phones narrower than 400px
+  const crowdedPhone = isPhone && players.length >= 7 && isNarrowPhone;
 
   const discSizeClass = !isPhone
     ? 'h-12 w-12'
     : crowdedPhone
-      ? 'h-[30px] w-[30px]'
+      ? 'h-[28px] w-[28px]'
       : 'h-[38px] w-[38px]';
 
   const nameClass = !isPhone
-    ? 'text-[14px] leading-[1.12]'
+    ? 'text-[14px] leading-[1.14] line-clamp-2 [overflow-wrap:anywhere]'
     : crowdedPhone
-      ? 'text-[11px] leading-[1.08]'
-      : 'text-[12px] leading-[1.1]';
-
-  const statusClass = !isPhone
-    ? 'text-[10.5px]'
-    : crowdedPhone
-      ? 'text-[9px]'
-      : 'text-[10px]';
+      ? 'text-[10px] leading-[1.1] truncate'
+      : 'text-[12px] leading-[1.12] line-clamp-2 [overflow-wrap:anywhere]';
 
   return (
     <div
       data-testid="focus-player-strip"
+      data-crowded={crowdedPhone ? 'true' : 'false'}
       style={{
         gridTemplateColumns: `repeat(${Math.max(1, players.length)}, minmax(0, 1fr))`,
       }}
@@ -243,75 +396,53 @@ function FocusPlayerStrip({
         const isSelf = p.id === selfId;
         const isTargeted = highlightedTargetIds.has(p.id);
         const isActor = p.id === activeActorId && !isDraftPhase && !isHouseView;
-        const isWaiting = waitingSet.has(p.id);
+        const isDeciding =
+          waitingOnPlayerIds !== undefined && waitingSet.has(p.id);
+        const status = resolvePlayerStatus({
+          alive: p.alive,
+          isActor,
+          isTargeted,
+          isDeciding,
+        });
 
-        let statusText = '';
-        let statusTone = 'text-moon-dim';
-        if (!p.alive) {
-          statusText = 'out';
-          statusTone = 'text-rose-300';
-        } else if (isTargeted) {
-          statusText = 'target';
-          statusTone = 'text-rose-300 font-bold';
-        } else if (isDraftPhase && waitingOnPlayerIds !== undefined) {
-          if (isWaiting) {
-            statusText = 'picking…';
-            statusTone = 'text-gold-bright font-semibold';
-          } else {
-            statusText = 'picked ✓';
-            statusTone = 'text-emerald-300 font-semibold';
-          }
-        } else if (isHouseView && waitingOnPlayerIds !== undefined) {
-          if (!isWaiting) {
-            statusText = 'ready ✓';
-            statusTone = 'text-emerald-300 font-semibold';
-          } else if (isSelf) {
-            statusText = 'you';
-            statusTone = 'text-gold-bright font-semibold';
-          }
-        } else if (isActor) {
-          statusText = 'playing';
-          statusTone = 'text-sky-300 font-semibold';
-        } else if (isSelf) {
-          statusText = 'you';
-          statusTone = 'text-gold-bright font-semibold';
-        }
+        const houseIntel = notesByPlayerId?.[p.id]?.houseIntel ?? null;
 
-        const intelRing = notesByPlayerId?.[p.id]?.stripRing;
-        const intelClasses = getStripRingClasses(intelRing, isSelf, p.alive);
-        const hasIntelRing =
-          isSelf || (intelRing !== undefined && intelRing.style !== 'none');
+        const ringClass =
+          status === 'acting'
+            ? 'ring-2 ring-gold-bright border-gold-bright'
+            : status === 'target'
+              ? 'ring-2 ring-[#d0505c] border-[#d0505c]'
+              : '';
+        const glowShadow =
+          status === 'acting' ? ACTING_GLOW_SHADOW : undefined;
 
-        const ringClass = hasIntelRing
-          ? intelClasses.ringClass
-          : !p.alive
-            ? ''
-            : isTargeted
-              ? 'ring-2 ring-seal-crimson'
-              : isActor
-                ? 'ring-2 ring-sky-400'
-                : isDraftPhase && isWaiting
-                  ? 'ring-2 ring-gold-seal/85'
-                  : '';
-        const dashedRingClass = hasIntelRing ? intelClasses.dashedRingClass : '';
-        const ringStyleAttr = isSelf
-          ? 'solid'
-          : (intelRing?.style ?? 'none');
-        const ringColorAttr = isSelf
-          ? 'GOLD'
-          : intelRing?.style && intelRing.style !== 'none'
-            ? (intelRing.house ?? 'GOLD')
-            : 'NONE';
+        const nameColorClass =
+          status === 'out'
+            ? 'text-moon-muted/75 line-through'
+            : status === 'acting'
+              ? 'text-gold-bright'
+              : status === 'deciding'
+                ? 'text-moon-dim'
+                : 'text-moon-cream';
+
+        const ariaLabel = buildSeatAriaLabel({
+          player: p,
+          isSelf,
+          status,
+          houseIntel,
+        });
 
         return (
           <button
             key={p.id}
             type="button"
+            aria-label={ariaLabel}
             data-testid={`strip-player-${p.seat}`}
-            data-ring-style={ringStyleAttr}
-            data-ring-color={ringColorAttr}
+            data-status={status}
             onClick={() => onOpenNotes?.(p.id)}
-            className="flex min-w-0 flex-col items-center gap-0.5 rounded-lg px-0.5 py-0.5 text-center transition hover:bg-night-slate/45 active:scale-95"
+            className={`flex min-w-0 flex-col items-center gap-0.5 rounded-lg px-0.5 py-0.5 text-center transition-[opacity,filter,background-color] duration-300 hover:bg-night-slate/45 active:scale-95 ${
+              status === 'deciding' ? 'opacity-[0.42] grayscale-[0.85]' : ''
+            }`}
           >
             <StandeeFigure
               standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
@@ -319,24 +450,39 @@ function FocusPlayerStrip({
               sizeClass={discSizeClass}
               shape="circle"
               ringClass={ringClass}
-              dashedRingClass={dashedRingClass}
+              glowShadow={glowShadow}
               showDeadCross
             />
             <span
               data-testid={`strip-player-name-${p.seat}`}
-              className={`w-full break-words font-sans font-bold ${nameClass} ${
-                !p.alive ? 'text-moon-muted/75 line-through' : 'text-moon-cream'
-              }`}
+              className={`w-full font-sans font-bold ${nameClass} ${nameColorClass}`}
             >
               {p.name}
             </span>
-            {statusText && (
+            {isSelf && (
               <span
-                data-testid={`strip-player-status-${p.seat}`}
-                className={`leading-none whitespace-nowrap ${statusClass} ${statusTone}`}
+                data-testid={`strip-player-you-${p.seat}`}
+                className={`leading-none font-semibold text-gold-bright ${
+                  crowdedPhone ? 'text-[9px]' : 'text-[10px]'
+                }`}
               >
-                {statusText}
+                you
               </span>
+            )}
+            {houseIntel && (
+              <HouseEyeBadge
+                seat={p.seat}
+                intel={houseIntel}
+                compact={crowdedPhone}
+                size="strip"
+              />
+            )}
+            {p.playedCards.length > 0 && (
+              <PlayedCardsChips
+                seat={p.seat}
+                cards={p.playedCards}
+                variant={crowdedPhone ? 'compact-dot' : 'strip'}
+              />
             )}
           </button>
         );
@@ -346,18 +492,15 @@ function FocusPlayerStrip({
 }
 
 /**
- * Wolvesville / ONUW style phone seat chip:
- * - Full-width readable name on its own line (>= 13px bold, up to 2 lines, never truncated to "…")
- * - Compact metadata row underneath (alive/connected dot, #seat, honor, host crown icon, notes icon)
- * - "You" = gold outline, "Host" = crown icon (zero text tags)
- * - Revealed House / played cards shown as one compact row of icon badges (never stacked text blocks)
+ * Phone waiting seat chip (< md, when not in focus mode):
+ * - Status ring/glow/dimming only (no intel rings).
+ * - Eye badge for known House + played card chips.
  */
 function PhoneSeatChip({
   player,
   isSelf,
   isHost,
-  isActor,
-  isTargeted,
+  status,
   isSelectable,
   isSelected,
   notes,
@@ -368,8 +511,7 @@ function PhoneSeatChip({
   player: PublicPlayerView;
   isSelf: boolean;
   isHost: boolean;
-  isActor: boolean;
-  isTargeted: boolean;
+  status: PlayerStatusKind;
   isSelectable: boolean;
   isSelected: boolean;
   notes?: SeatNotesSummary;
@@ -377,26 +519,21 @@ function PhoneSeatChip({
   onSelect?: () => void;
   onOpenNotes?: () => void;
 }) {
+  const houseIntel = notes?.houseIntel ?? null;
+
   const borderClass = isSelected
     ? isSelf
       ? 'border-seal-crimson ring-2 ring-seal-crimson bg-seal-crimson/25'
       : 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
     : isSelectable
       ? 'border-gold-seal/80 bg-night-slate/92 hover:bg-night-mist/95 cursor-pointer'
-      : isTargeted
-        ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
-        : isActor
-          ? 'border-sky-400/80 ring-2 ring-sky-400/50 bg-night-slate/95'
+      : status === 'target'
+        ? 'border-[#d0505c] ring-2 ring-[#d0505c] bg-night-indigo/95'
+        : status === 'acting'
+          ? 'border-gold-bright ring-2 ring-gold-bright bg-night-slate/95'
           : !player.alive
             ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
-            : isSelf
-              ? 'border-gold-bright ring-1 ring-gold-seal/80 bg-night-slate/92'
-              : 'border-night-rim/65 bg-night-slate/88';
-
-  const hasIconBadges =
-    Boolean(player.revealedHouse) ||
-    player.playedCards.length > 0 ||
-    Boolean(notes?.guess);
+            : 'border-night-rim/65 bg-night-slate/88';
 
   const handleClick = () => {
     if (isSelectable) {
@@ -406,10 +543,18 @@ function PhoneSeatChip({
     }
   };
 
+  const ariaLabel = buildSeatAriaLabel({
+    player,
+    isSelf,
+    status,
+    houseIntel,
+  });
+
   return (
     <div
       role="button"
       tabIndex={0}
+      aria-label={ariaLabel}
       onClick={handleClick}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -417,10 +562,18 @@ function PhoneSeatChip({
           handleClick();
         }
       }}
+      style={
+        status === 'acting' && !isSelected
+          ? { boxShadow: ACTING_GLOW_SHADOW }
+          : undefined
+      }
       data-testid={`mobile-seat-${player.seat}`}
-      className={`paper-sheet relative flex w-full cursor-pointer items-center rounded-xl border text-left backdrop-blur-md transition ${
+      data-status={status}
+      className={`paper-sheet relative flex w-full cursor-pointer items-center rounded-xl border text-left backdrop-blur-md transition-[opacity,filter,border-color] duration-300 ${
         ultraCompact ? 'gap-1.5 px-1.5 py-1' : 'gap-2 px-2 py-1.5'
-      } ${borderClass}`}
+      } ${borderClass} ${
+        status === 'deciding' ? 'opacity-[0.42] grayscale-[0.85]' : ''
+      }`}
     >
       <StandeeFigure
         standeeIndex={
@@ -429,29 +582,34 @@ function PhoneSeatChip({
         alive={player.alive}
         sizeClass={ultraCompact ? 'h-6 w-6' : 'h-[38px] w-[38px]'}
         shape="circle"
-        ringClass={
-          getStripRingClasses(notes?.stripRing, isSelf, player.alive).ringClass
-        }
-        dashedRingClass={
-          getStripRingClasses(notes?.stripRing, isSelf, player.alive)
-            .dashedRingClass
-        }
+        showDeadCross
       />
 
       <div className="flex min-w-0 flex-1 flex-col justify-between gap-0.5">
-        {/* Line 1: Full-width player name (>= 13px bold, up to 2 lines, never "…" for <= 14 chars) */}
-        <div
-          data-testid={`phone-seat-name-${player.seat}`}
-          className={`w-full break-words text-[13px] font-bold leading-[1.15] ${
-            !player.alive ? 'text-moon-muted line-through' : 'text-moon-cream'
-          }`}
-        >
-          {player.name}
+        <div className="flex items-center gap-1">
+          <div
+            data-testid={`phone-seat-name-${player.seat}`}
+            className={`min-w-0 flex-1 break-words text-[13px] font-bold leading-[1.15] ${
+              status === 'out'
+                ? 'text-moon-muted line-through'
+                : status === 'acting'
+                  ? 'text-gold-bright'
+                  : status === 'deciding'
+                    ? 'text-moon-dim'
+                    : 'text-moon-cream'
+            }`}
+          >
+            {player.name}
+          </div>
+          {isSelf && (
+            <span className="shrink-0 text-[10px] font-semibold text-gold-bright">
+              you
+            </span>
+          )}
         </div>
 
-        {/* Line 2: Compact metadata row — dot, #seat, honor, host crown, notes icon */}
         <div className="flex w-full items-center justify-between gap-1 text-[10px]">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span
               aria-hidden="true"
               className={`h-2 w-2 shrink-0 rounded-full ${
@@ -472,73 +630,50 @@ function PhoneSeatChip({
             {isHost && (
               <HostCrownIcon className="h-3 w-3 shrink-0 text-gold-bright" />
             )}
-            {player.finalScore !== null && (
-              <span className="font-bold text-emerald-200">{player.finalScore}p</span>
+            {houseIntel && (
+              <HouseEyeBadge
+                seat={player.seat}
+                intel={houseIntel}
+                compact={ultraCompact}
+                size="strip"
+              />
             )}
           </div>
 
-          {/* Compact icon badges inline when ultraCompact, or notes button */}
-          <div className="flex items-center gap-1">
-            {ultraCompact && player.revealedHouse && (
-              <span
-                title={formatHouse(player.revealedHouse)}
-                className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
-              >
-                <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
-                {player.revealedHouse.rank ?? 'R'}
-              </span>
-            )}
-            {onOpenNotes && (
-              <button
-                type="button"
-                aria-label={`Notes and guess for ${player.name}`}
-                data-testid={`mobile-seat-notes-btn-${player.seat}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenNotes();
-                }}
-                className={`flex h-4 w-4 items-center justify-center rounded border transition ${
-                  notes?.hasPrivateIntel
-                    ? 'border-gold-seal/70 bg-gold-seal/20 text-gold-bright'
-                    : notes?.hasAnyNote
-                      ? 'border-night-rim bg-night-mist/80 text-moon-cream'
-                      : 'border-night-rim/50 bg-night-deep/55 text-moon-dim'
-                }`}
-              >
-                <NotesTagIcon className="h-2.5 w-2.5" />
-              </button>
-            )}
-          </div>
+          {onOpenNotes && (
+            <button
+              type="button"
+              aria-label={`Notes and guess for ${player.name}`}
+              data-testid={`mobile-seat-notes-btn-${player.seat}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenNotes();
+              }}
+              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                notes?.hasPrivateIntel
+                  ? 'border-gold-seal/70 bg-gold-seal/20 text-gold-bright'
+                  : notes?.hasAnyNote
+                    ? 'border-night-rim bg-night-mist/80 text-moon-cream'
+                    : 'border-night-rim/50 bg-night-deep/55 text-moon-dim'
+              }`}
+            >
+              <NotesTagIcon className="h-2.5 w-2.5" />
+            </button>
+          )}
         </div>
 
-        {/* Optional Row 3 (non-ultraCompact): single horizontal row of small icon badges only (never stacked text!) */}
-        {!ultraCompact && hasIconBadges && (
+        {!ultraCompact && (player.playedCards.length > 0 || notes?.guess) && (
           <div className="flex flex-nowrap items-center gap-1 overflow-hidden">
-            {player.revealedHouse && (
-              <span
-                title={formatHouse(player.revealedHouse)}
-                className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${houseBadgeClass(player.revealedHouse)}`}
-              >
-                <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
-                {player.revealedHouse.rank ?? 'R'}
-              </span>
-            )}
-            {player.playedCards.map((c) => {
-              const style = CATEGORY_STYLES[c.category];
-              return (
-                <span
-                  key={c.id}
-                  title={formatCardLabel(c)}
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-px text-[9px] font-bold ${style.badge}`}
-                >
-                  <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
-                  {c.initiative !== null ? `#${c.initiative}` : ''}
-                </span>
-              );
-            })}
+            <PlayedCardsChips
+              seat={player.seat}
+              cards={player.playedCards}
+              variant="strip"
+            />
             {notes?.guess && (
               <span
-                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[9px] font-bold ${guessBadgeClass(notes.guess)}`}
+                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[9px] font-bold ${guessBadgeClass(
+                  notes.guess,
+                )}`}
               >
                 {formatGuessLabel(notes.guess)}
               </span>
@@ -550,15 +685,20 @@ function PhoneSeatChip({
   );
 }
 
+/**
+ * Laptop / desktop seat chip around the oval table ring:
+ * - Status ring/glow/dimming around the chip (gold+glow = acting, crimson = target, dimmed = deciding).
+ * - Single-line truncated name before #seat and notes icon; full detail in hover tooltip.
+ * - Eye badge on the honor row next to "✦ 0".
+ * - Played card chips (18px) on their own row under the honor row (replaces old PRIVATE badges).
+ */
 function DesktopSeatBadge({
   player,
   isSelf,
   isHost,
-  isActor,
-  isTargeted,
+  status,
   isSelectable,
   isSelected,
-  draftStatus,
   notes,
   onSelect,
   onOpenNotes,
@@ -568,38 +708,30 @@ function DesktopSeatBadge({
   player: PublicPlayerView;
   isSelf: boolean;
   isHost: boolean;
-  isActor: boolean;
-  isTargeted: boolean;
+  status: PlayerStatusKind;
   isSelectable: boolean;
   isSelected: boolean;
-  draftStatus?: 'picking' | 'done' | null;
   notes?: SeatNotesSummary;
   onSelect?: () => void;
   onOpenNotes?: () => void;
   widthPx: number;
   compactHeight?: boolean;
 }) {
+  const houseIntel = notes?.houseIntel ?? null;
+
   const borderClass = isSelected
     ? isSelf
       ? 'border-seal-crimson ring-2 ring-seal-crimson bg-seal-crimson/25'
       : 'border-gold-bright ring-2 ring-gold-seal bg-night-mist/95'
     : isSelectable
       ? 'border-gold-bright/90 ring-2 ring-gold-seal/70 bg-night-slate/95 hover:bg-night-mist/95 cursor-pointer shadow-[0_0_16px_rgba(200,162,86,0.35)]'
-      : isTargeted
-        ? 'border-seal-crimson ring-2 ring-seal-crimson/70 bg-night-indigo/95'
-        : isActor
-          ? 'border-sky-400/80 ring-2 ring-sky-400/50 bg-night-slate/95'
-          : draftStatus === 'picking'
-            ? 'border-gold-bright ring-2 ring-gold-seal/80 bg-night-slate/94'
-            : !player.alive
-              ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
-              : isSelf
-                ? 'border-gold-bright/80 ring-1 ring-gold-seal/70 bg-night-slate/92'
-                : 'border-night-rim/65 bg-night-slate/88';
-
-  const showInlineDesktopNotes = Boolean(
-    notes && (notes.privateNotes.length > 0 || notes.guess !== null),
-  );
+      : status === 'target'
+        ? 'border-[#d0505c] ring-2 ring-[#d0505c] bg-night-indigo/95'
+        : status === 'acting'
+          ? 'border-gold-bright ring-2 ring-gold-bright bg-night-slate/95'
+          : !player.alive
+            ? 'border-night-rim/40 bg-night-deep/85 opacity-75'
+            : 'border-night-rim/65 bg-night-slate/88';
 
   const standeeClass = compactHeight
     ? 'h-7 w-7 lg:h-8 lg:w-8'
@@ -609,10 +741,28 @@ function DesktopSeatBadge({
         ? 'h-10 w-10'
         : 'h-8 w-8';
 
+  const ariaLabel = buildSeatAriaLabel({
+    player,
+    isSelf,
+    status,
+    houseIntel,
+  });
+
+  const nameColorClass =
+    status === 'out'
+      ? 'text-moon-muted line-through'
+      : status === 'acting'
+        ? 'text-gold-bright'
+        : status === 'deciding'
+          ? 'text-moon-dim'
+          : 'text-moon-cream';
+
   return (
     <div
       role={isSelectable ? 'button' : undefined}
       tabIndex={isSelectable ? 0 : undefined}
+      aria-label={ariaLabel}
+      title={notes?.tooltipText ?? player.name}
       onClick={() => {
         if (isSelectable) onSelect?.();
       }}
@@ -622,11 +772,19 @@ function DesktopSeatBadge({
           onSelect?.();
         }
       }}
-      style={{ width: `${widthPx}px` }}
+      style={{
+        width: `${widthPx}px`,
+        ...(status === 'acting' && !isSelected
+          ? { boxShadow: ACTING_GLOW_SHADOW }
+          : {}),
+      }}
       data-testid={`desktop-seat-${player.seat}`}
-      className={`paper-sheet relative flex items-center rounded-xl border text-left backdrop-blur-md transition ${
+      data-status={status}
+      className={`paper-sheet relative flex items-center rounded-xl border text-left backdrop-blur-md transition-[opacity,filter,border-color,box-shadow] duration-300 ${
         compactHeight ? 'gap-1.5 px-1.5 py-1' : 'gap-2 p-1.5 lg:p-2'
-      } ${borderClass}`}
+      } ${borderClass} ${
+        status === 'deciding' ? 'opacity-[0.42] grayscale-[0.85]' : ''
+      }`}
     >
       <StandeeFigure
         standeeIndex={
@@ -634,11 +792,13 @@ function DesktopSeatBadge({
         }
         alive={player.alive}
         sizeClass={standeeClass}
+        showDeadCross
       />
 
       <div className="min-w-0 flex-1">
+        {/* Row 1: Single-line truncated name before #seat and notes icon */}
         <div className="flex items-center justify-between gap-1">
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             <span
               title={player.connected ? 'Connected' : 'Disconnected'}
               className={`h-2 w-2 shrink-0 rounded-full ${
@@ -650,7 +810,8 @@ function DesktopSeatBadge({
               }`}
             />
             <span
-              className={`truncate font-bold text-moon-cream ${
+              data-testid={`desktop-seat-name-${player.seat}`}
+              className={`min-w-0 flex-1 truncate font-bold ${nameColorClass} ${
                 compactHeight ? 'text-[11px]' : 'text-xs lg:text-[13px]'
               }`}
             >
@@ -688,12 +849,8 @@ function DesktopSeatBadge({
           </div>
         </div>
 
-        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[0.6rem]">
-          {!player.alive && (
-            <span className="rounded bg-seal-crimson/40 px-1 py-px font-semibold text-moon-cream ring-1 ring-seal-crimson/70">
-              Fallen
-            </span>
-          )}
+        {/* Row 2: Honor count + eye badge next to "✦ 0" (+ optional you/finalScore) */}
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[0.65rem]">
           <motion.span
             key={player.tokenCount}
             initial={{ scale: 1.35 }}
@@ -706,45 +863,19 @@ function DesktopSeatBadge({
             {player.tokenCount}
           </motion.span>
 
-          {draftStatus === 'picking' && (
-            <span
-              data-testid={`desktop-seat-draft-status-${player.seat}`}
-              className="rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.55rem] font-bold text-gold-bright"
-            >
-              picking…
-            </span>
-          )}
-          {draftStatus === 'done' && (
-            <span
-              data-testid={`desktop-seat-draft-status-${player.seat}`}
-              className="rounded border border-emerald-400/45 bg-emerald-500/15 px-1 py-px text-[0.55rem] font-bold text-emerald-200"
-            >
-              done ✓
-            </span>
+          {houseIntel && (
+            <HouseEyeBadge
+              seat={player.seat}
+              intel={houseIntel}
+              size="desktop"
+            />
           )}
 
-          {player.revealedHouse && (
-            <span
-              className={`inline-flex items-center gap-0.5 rounded border px-1 py-px font-semibold ${houseBadgeClass(player.revealedHouse)}`}
-            >
-              <HouseIcon house={player.revealedHouse.house} className="h-2.5 w-2.5" />
-              {formatHouse(player.revealedHouse)}
+          {isSelf && (
+            <span className="text-[10px] font-semibold text-gold-bright">
+              you
             </span>
           )}
-
-          {player.playedCards.map((c) => {
-            const style = CATEGORY_STYLES[c.category];
-            return (
-              <span
-                key={c.id}
-                title={formatCardLabel(c)}
-                className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[0.55rem] font-semibold ${style.badge}`}
-              >
-                <CategoryIcon category={c.category} className="h-2.5 w-2.5" />
-                {c.initiative !== null ? `#${c.initiative}` : c.name}
-              </span>
-            );
-          })}
 
           {player.finalScore !== null && (
             <span className="rounded bg-emerald-500/25 px-1.5 py-px font-bold text-emerald-100">
@@ -753,38 +884,24 @@ function DesktopSeatBadge({
           )}
         </div>
 
-        {/* Inline seat notes ONLY when there is private intel or a guess tag */}
-        {showInlineDesktopNotes && notes && (
-          <div
-            data-testid={`desktop-seat-notes-${player.seat}`}
-            className="mt-0.5 space-y-0.5 border-t border-night-rim/45 pt-0.5 text-[0.56rem] leading-tight"
-          >
-            {notes.guess && (
-              <div className="flex items-center gap-1">
-                <span
-                  className={`inline-flex items-center gap-0.5 rounded border px-1 py-px font-bold ${guessBadgeClass(notes.guess)}`}
-                >
-                  <HouseIcon house={notes.guess} className="h-2.5 w-2.5" />
-                  {formatGuessLabel(notes.guess)}
-                </span>
-              </div>
-            )}
-            {notes.privateNotes.slice(0, compactHeight ? 1 : 2).map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center gap-1 text-moon-cream"
+        {/* Row 3: Played Ninja card chips (18px) on their own row (+ optional manual guess) */}
+        {(player.playedCards.length > 0 || notes?.guess) && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            <PlayedCardsChips
+              seat={player.seat}
+              cards={player.playedCards}
+              variant="desktop"
+            />
+            {notes?.guess && (
+              <span
+                className={`inline-flex items-center gap-0.5 rounded border px-1 py-px text-[0.55rem] font-bold ${guessBadgeClass(
+                  notes.guess,
+                )}`}
               >
-                <span className="rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.46rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                  Private
-                </span>
-                <span className="truncate font-semibold">{item.text}</span>
-                {item.staleAfterSwap && (
-                  <span className="rounded bg-seal-crimson/40 px-1 py-px text-[0.46rem] font-semibold text-moon-cream">
-                    before swap
-                  </span>
-                )}
-              </div>
-            ))}
+                <HouseIcon house={notes.guess} className="h-2.5 w-2.5" />
+                {formatGuessLabel(notes.guess)}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -822,7 +939,6 @@ function computePixelRingLayout(
         ? Math.min(195, Math.max(132, Math.floor(containerW * 0.165)))
         : Math.min(168, Math.max(122, Math.floor(containerW * 0.14)));
 
-  // Upper bound on rendered seat height (accounting for compact notes/badges)
   const seatH = compactHeight ? 56 : tier === 'crowded' ? 72 : 80;
   const padX = 10;
   const padY = 6;
@@ -845,21 +961,20 @@ function computePixelRingLayout(
     };
   });
 
-  // Start with the clear inner box between top/bottom and left/right seats, then trim against diagonal seats
   const gap = 10;
   let maxHalfW = Math.min(310, Math.max(165, rx - seatW / 2 - gap));
   let maxHalfH = Math.min(285, Math.max(140, ry - seatH / 2 - gap));
 
-  // Trim horizontally or vertically against every seat so zero corners ever touch
   for (const s of seats) {
     const dx = Math.abs(s.leftPx - cx);
     const dy = Math.abs(s.topPx - cy);
     const neededX = dx - seatW / 2 - gap;
     const neededY = dy - seatH / 2 - gap;
-    // If this seat intrudes into BOTH horizontal and vertical bands of the current box, trim the tighter axis
     if (neededX < maxHalfW && neededY < maxHalfH) {
-      // Favor keeping vertical space when horizontal space is plentiful (wide screens like 1536x720)
-      if (neededX >= 155 && (containerW / Math.max(1, containerH) > 1.5 || neededX >= neededY)) {
+      if (
+        neededX >= 155 &&
+        (containerW / Math.max(1, containerH) > 1.5 || neededX >= neededY)
+      ) {
         maxHalfW = Math.max(150, neededX);
       } else if (neededY >= 120) {
         maxHalfH = Math.max(120, neededY);
@@ -902,7 +1017,10 @@ export function SeatTable({
   const [size, setSize] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 1000, h: 560 };
     return {
-      w: Math.max(320, window.innerWidth >= 1024 ? window.innerWidth - 270 : window.innerWidth),
+      w: Math.max(
+        320,
+        window.innerWidth >= 1024 ? window.innerWidth - 288 : window.innerWidth,
+      ),
       h: Math.max(360, window.innerHeight - 170),
     };
   });
@@ -930,19 +1048,25 @@ export function SeatTable({
 
   const ringLayout = computePixelRingLayout(players, selfId, size.w, size.h);
 
-  // Phone seat columns: 2 cols below 400px for <=8 players; 3 cols for 9-11 players or >=400px
   const phoneUseTwoCols = isNarrowPhone && players.length <= 8;
-  const phoneUltraCompact = players.length >= 9 || (isTightPhoneHeight && players.length >= 7);
+  const phoneUltraCompact =
+    players.length >= 9 || (isTightPhoneHeight && players.length >= 7);
 
   const isDraftPhase = phase === 'DRAFT_PICK_1' || phase === 'DRAFT_PICK_2';
+  const isHouseView = phase === 'HOUSE_VIEW';
   const isDawnOrOver =
     phase === 'HOUSE_REVEAL' || phase === 'SCORING' || phase === 'GAME_OVER';
   const waitingSet = new Set(waitingOnPlayerIds ?? []);
 
-  // Focus mode hides seat grid on phones AND hides seat ring on tablet / mid-width laptops (768-1279px),
-  // showing the compact 1-row player strip across the top so players ALWAYS stay visible!
-  // (Dawn and Game Over already render all players in their own grid/standings.)
+  // Focus mode hides seat grid on phones AND hides seat ring on tablet / mid-width laptops (768-1279px)
   if (focusMode) {
+    const tabletFocusBounds: CenterBoxBounds | null = isPhone
+      ? null
+      : {
+          maxW: Math.min(768, Math.max(320, size.w - 32)),
+          maxH: Math.max(280, size.h - (isDawnOrOver ? 16 : 112)),
+        };
+
     return (
       <div
         ref={containerRef}
@@ -964,15 +1088,23 @@ export function SeatTable({
             onOpenNotes={onOpenSeatNotes}
           />
         )}
-        <div
-          data-testid="table-center-panel"
-          className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden"
-        >
-          {centerContent}
-        </div>
+        <CenterBoxContext.Provider value={tabletFocusBounds}>
+          <div
+            data-testid="table-center-panel"
+            className={`mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden ${
+              isPhone ? '' : 'items-center justify-center'
+            }`}
+          >
+            {centerContent}
+          </div>
+        </CenterBoxContext.Provider>
       </div>
     );
   }
+
+  const desktopRingBounds: CenterBoxBounds | null = isPhone
+    ? null
+    : { maxW: ringLayout.centerMaxW, maxH: ringLayout.centerMaxH };
 
   return (
     <div
@@ -981,7 +1113,7 @@ export function SeatTable({
       data-focus-mode="false"
       className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-1.5 md:block md:p-0"
     >
-      {/* Phone waiting layout (< md): readable full-width names, zero inner scrollbar, fits 100dvh */}
+      {/* Phone waiting layout (< md): readable names, zero inner scrollbar, fits 100dvh */}
       {isPhone && (
         <div
           data-testid="phone-seat-grid"
@@ -990,22 +1122,30 @@ export function SeatTable({
             phoneUseTwoCols ? 'grid-cols-2' : 'grid-cols-3'
           }`}
         >
-          {players.map((p) => (
-            <PhoneSeatChip
-              key={p.id}
-              player={p}
-              isSelf={p.id === selfId}
-              isHost={p.id === hostId}
-              isActor={p.id === activeActorId}
-              isTargeted={highlightedSet.has(p.id)}
-              isSelectable={selectableSet.has(p.id)}
-              isSelected={selectedSet.has(p.id)}
-              notes={notesByPlayerId[p.id]}
-              ultraCompact={phoneUltraCompact}
-              onSelect={() => onSelectSeat?.(p.id)}
-              onOpenNotes={() => onOpenSeatNotes?.(p.id)}
-            />
-          ))}
+          {players.map((p) => {
+            const status = resolvePlayerStatus({
+              alive: p.alive,
+              isActor: p.id === activeActorId && !isDraftPhase && !isHouseView,
+              isTargeted: highlightedSet.has(p.id),
+              isDeciding:
+                waitingOnPlayerIds !== undefined && waitingSet.has(p.id),
+            });
+            return (
+              <PhoneSeatChip
+                key={p.id}
+                player={p}
+                isSelf={p.id === selfId}
+                isHost={p.id === hostId}
+                status={status}
+                isSelectable={selectableSet.has(p.id)}
+                isSelected={selectedSet.has(p.id)}
+                notes={notesByPlayerId[p.id]}
+                ultraCompact={phoneUltraCompact}
+                onSelect={() => onSelectSeat?.(p.id)}
+                onOpenNotes={() => onOpenSeatNotes?.(p.id)}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -1020,61 +1160,67 @@ export function SeatTable({
             className="absolute left-1/2 top-1/2 h-[74%] w-[78%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-gold-seal/25 bg-night-deep/25 shadow-inner"
           />
 
-          {ringLayout.seats.map(({ player, leftPx, topPx }) => (
-            <div
-              key={player.id}
-              style={{
-                left: `${Math.round(leftPx)}px`,
-                top: `${Math.round(topPx)}px`,
-              }}
-              className="pointer-events-auto absolute z-10 -translate-x-1/2 -translate-y-1/2"
-            >
-              <DesktopSeatBadge
-                player={player}
-                isSelf={player.id === selfId}
-                isHost={player.id === hostId}
-                isActor={player.id === activeActorId}
-                isTargeted={highlightedSet.has(player.id)}
-                isSelectable={selectableSet.has(player.id)}
-                isSelected={selectedSet.has(player.id)}
-                draftStatus={
-                  isDraftPhase && waitingOnPlayerIds !== undefined
-                    ? waitingSet.has(player.id)
-                      ? 'picking'
-                      : 'done'
-                    : null
-                }
-                notes={notesByPlayerId[player.id]}
-                widthPx={ringLayout.seatW}
-                compactHeight={ringLayout.compactHeight}
-                onSelect={() => onSelectSeat?.(player.id)}
-                onOpenNotes={() => onOpenSeatNotes?.(player.id)}
-              />
-            </div>
-          ))}
+          {ringLayout.seats.map(({ player, leftPx, topPx }) => {
+            const status = resolvePlayerStatus({
+              alive: player.alive,
+              isActor:
+                player.id === activeActorId && !isDraftPhase && !isHouseView,
+              isTargeted: highlightedSet.has(player.id),
+              isDeciding:
+                waitingOnPlayerIds !== undefined && waitingSet.has(player.id),
+            });
+            return (
+              <div
+                key={player.id}
+                style={{
+                  left: `${Math.round(leftPx)}px`,
+                  top: `${Math.round(topPx)}px`,
+                }}
+                className="pointer-events-auto absolute z-10 -translate-x-1/2 -translate-y-1/2"
+              >
+                <DesktopSeatBadge
+                  player={player}
+                  isSelf={player.id === selfId}
+                  isHost={player.id === hostId}
+                  status={status}
+                  isSelectable={selectableSet.has(player.id)}
+                  isSelected={selectedSet.has(player.id)}
+                  notes={notesByPlayerId[player.id]}
+                  widthPx={ringLayout.seatW}
+                  compactHeight={ringLayout.compactHeight}
+                  onSelect={() => onSelectSeat?.(player.id)}
+                  onOpenNotes={() => onOpenSeatNotes?.(player.id)}
+                />
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Center Action Panel */}
-      <div
-        data-testid="table-center-panel"
-        style={
-          !isPhone
-            ? {
-                width: `${ringLayout.centerMaxW}px`,
-                height: `${ringLayout.centerMaxH}px`,
-                maxHeight: `${ringLayout.centerMaxH}px`,
-              }
-            : undefined
-        }
-        className={
-          isPhone
-            ? 'mx-auto flex min-h-0 w-full flex-1 flex-col justify-start overflow-hidden'
-            : 'absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden'
-        }
-      >
-        {centerContent}
-      </div>
+      {/* Center Action Panel (max bounding box; inner scroll-panel sizes to content & centers on md+) */}
+      <CenterBoxContext.Provider value={desktopRingBounds}>
+        <div
+          data-testid="table-center-panel"
+          data-max-w={!isPhone ? ringLayout.centerMaxW : undefined}
+          data-max-h={!isPhone ? ringLayout.centerMaxH : undefined}
+          style={
+            !isPhone
+              ? {
+                  width: `${ringLayout.centerMaxW}px`,
+                  height: `${ringLayout.centerMaxH}px`,
+                  maxHeight: `${ringLayout.centerMaxH}px`,
+                }
+              : undefined
+          }
+          className={
+            isPhone
+              ? 'mx-auto flex min-h-0 w-full flex-1 flex-col justify-start overflow-hidden'
+              : 'pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center overflow-hidden'
+          }
+        >
+          {centerContent}
+        </div>
+      </CenterBoxContext.Provider>
     </div>
   );
 }

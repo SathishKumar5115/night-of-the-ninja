@@ -19,7 +19,6 @@ import {
   formatHouseWords,
   getCardArtBase,
   getCardGuide,
-  houseBadgeClass,
   phaseTitle,
   phaseToCategory,
   shortPhaseTitle,
@@ -28,8 +27,9 @@ import { soundManager } from '../lib/audio.js';
 import { classifyLogTone, formatCompactLog, isKillLog } from '../lib/log-format.js';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
 import { BrushSafeText, HouseCardFrame, NinjaCardFrame } from './CardFrame.js';
-import { CategoryIcon, HouseIcon, ShurikenTokenIcon } from './PhaseIcon.js';
-import { StandeeFigure } from './SeatTable.js';
+import { HonorSeal, InkRule, LogEventMark } from './LogMark.js';
+import { CategoryIcon, ShurikenTokenIcon } from './PhaseIcon.js';
+import { StandeeFigure, useCenterBoxBounds } from './SeatTable.js';
 
 export interface KillMomentNotice {
   id: string;
@@ -77,14 +77,18 @@ function YourTurnPill({ label = 'Your Turn' }: { label?: string }) {
 }
 
 /**
- * Measures its own available W x H on EVERY screen size and computes the optimal 5:7 card width
- * and arrangement (1-row OR 2+1 for 3 cards) so offered cards use maximum space with ZERO scrolling.
+ * Measures available W x H and computes the optimal 5:7 card width and arrangement
+ * (1-row OR 2+1 for 3 cards) so offered cards use maximum space with ZERO scrolling.
+ * On laptop/tablet (`fitToBounds`), sizes from the surrounding max box so the scroll panel
+ * wraps snugly around its content with no dead vertical space.
  */
 function SmartCardStage({
   cardCount,
   gapPx = 8,
   allowTwoPlusOne = false,
   alignTop = false,
+  fitToBounds = false,
+  chromeReserveH = 215,
   extraHeightReservePx = 0,
   minCardWidthPx = 76,
   maxCardWidthPx,
@@ -95,12 +99,15 @@ function SmartCardStage({
   gapPx?: number;
   allowTwoPlusOne?: boolean;
   alignTop?: boolean;
+  fitToBounds?: boolean;
+  chromeReserveH?: number;
   extraHeightReservePx?: number;
   minCardWidthPx?: number;
   maxCardWidthPx?: number;
   testId?: string;
   children: (layout: { cardWidthPx: number; useTwoPlusOne: boolean }) => ReactNode;
 }) {
+  const centerBounds = useCenterBoxBounds();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 320, h: 240 };
@@ -112,6 +119,7 @@ function SmartCardStage({
   });
 
   useLayoutEffect(() => {
+    if (fitToBounds && centerBounds) return;
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
@@ -126,11 +134,17 @@ function SmartCardStage({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [fitToBounds, centerBounds]);
 
   const n = Math.max(1, cardCount);
-  const availW = Math.max(180, box.w - 4);
-  const availH = Math.max(100, box.h - 10 - extraHeightReservePx);
+  const availW =
+    fitToBounds && centerBounds
+      ? Math.max(180, centerBounds.maxW - 36)
+      : Math.max(180, box.w - 4);
+  const availH =
+    fitToBounds && centerBounds
+      ? Math.max(115, centerBounds.maxH - chromeReserveH - extraHeightReservePx)
+      : Math.max(100, box.h - 10 - extraHeightReservePx);
 
   // 1-row candidate
   const oneRowW = Math.floor(
@@ -161,8 +175,10 @@ function SmartCardStage({
       ref={containerRef}
       data-testid={testId}
       data-layout-mode={useTwoPlusOne ? '2+1' : 'row'}
-      className={`relative flex min-h-0 w-full flex-1 justify-center overflow-hidden ${
-        alignTop ? 'items-start pt-1' : 'items-center'
+      className={`relative flex justify-center overflow-hidden ${
+        fitToBounds
+          ? 'w-full flex-none py-0.5'
+          : `min-h-0 w-full flex-1 ${alignTop ? 'items-start pt-1' : 'items-center'}`
       }`}
     >
       {children({ cardWidthPx: Math.max(72, clampedW), useTwoPlusOne })}
@@ -311,9 +327,12 @@ export function DawnRecapBody({
   return (
     <div
       data-testid="last-night-recap-card"
-      className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2.5 overflow-hidden rounded-2xl border-2 border-gold-seal/70 p-3.5 text-left backdrop-blur-md md:gap-2 md:p-3.5"
+      data-scroll-frame="true"
+      className={`scroll-panel flex max-h-full min-h-0 w-full flex-col justify-between gap-2.5 overflow-hidden p-4 text-left backdrop-blur-md md:gap-2.5 md:px-5 md:py-4 ${
+        isPhone ? 'h-full' : 'h-auto'
+      }`}
     >
-      <div className="relative flex shrink-0 items-center justify-between gap-2 border-b border-night-rim/50 pb-2">
+      <div className="relative flex shrink-0 items-center justify-between gap-2 pb-1">
         <div className="min-w-0">
           <p className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-gold-bright">
             Dawn · House Reveal
@@ -332,10 +351,12 @@ export function DawnRecapBody({
         )}
       </div>
 
-      {/* House Reveal Grid: 4 columns on phone (bigger discs & text to fill height cleanly), 1 row on laptop */}
+      <InkRule />
+
+      {/* House Reveal Row/Grid: NO tile boxes, NO gold tile borders — pure standee disc with House ring + gold star seal on honor winners */}
       <div
         data-testid="dawn-house-reveal-grid"
-        className="relative grid shrink-0 grid-cols-4 gap-1.5 md:flex md:flex-nowrap md:justify-center md:gap-1.5"
+        className="relative grid shrink-0 grid-cols-4 gap-2 py-0.5 md:flex md:flex-nowrap md:justify-center md:gap-2"
       >
         {players.map((p) => {
           const revealed = summary?.revealedHouses[p.id] ?? p.revealedHouse ?? null;
@@ -346,11 +367,7 @@ export function DawnRecapBody({
               key={p.id}
               data-testid={`dawn-tile-${p.seat}`}
               data-awarded={gotHonor ? 'true' : 'false'}
-              className={`flex min-w-0 flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-center md:flex-1 md:max-w-[96px] md:gap-0.5 md:px-1.5 md:py-1.5 ${
-                gotHonor
-                  ? 'border-gold-bright bg-gold-seal/15 ring-1 ring-gold-seal/80'
-                  : 'border-night-rim/50 bg-night-deep/60'
-              }`}
+              className="flex min-w-0 flex-col items-center gap-1 px-0.5 py-0.5 text-center md:flex-1 md:max-w-[84px] md:gap-0.5"
             >
               <StandeeFigure
                 standeeIndex={p.avatarStandee ? p.avatarStandee - 1 : p.seat}
@@ -361,8 +378,9 @@ export function DawnRecapBody({
                     : 'h-12 w-12 md:h-10 md:w-10'
                 }
                 shape="circle"
-                ringClass={accent.ringClass}
+                ringClass={p.alive ? accent.ringClass : ''}
                 showDeadCross
+                topRightBadge={gotHonor ? <HonorSeal size="xs" /> : undefined}
               />
               <span
                 className={`w-full truncate font-sans text-xs font-bold leading-tight md:text-[11px] ${
@@ -390,43 +408,42 @@ export function DawnRecapBody({
         })}
       </div>
 
-      {/* Recap rows: every death of the night, private intel, reactions & honor — expands cleanly to fill available height */}
+      <InkRule />
+
+      {/* Ink-line recap rows: NO boxes, NO tinted fills, NO left stripes, NO PRIVATE pills */}
       <ol
         data-testid="dawn-recap-events"
-        className="relative flex min-h-0 flex-1 flex-col justify-evenly gap-1.5 overflow-hidden text-xs md:justify-start md:gap-1"
+        className="relative flex min-h-0 flex-1 flex-col justify-evenly overflow-hidden md:flex-none md:justify-start"
       >
         {shownEvents.length === 0 ? (
-          <li className="rounded-lg border border-night-rim/40 bg-night-deep/55 px-3 py-2.5 text-center text-xs text-moon-muted">
+          <li className="py-2.5 text-center text-[14px] text-moon-muted md:text-[15px]">
             No one died
           </li>
         ) : (
-          shownEvents.map((entry) => {
+          shownEvents.map((entry, idx) => {
             const tone = classifyLogTone(entry);
-            const toneClass =
-              tone === 'KILL'
-                ? 'border-l-[3px] border-l-seal-crimson border-seal-crimson/45 bg-seal-crimson/15 text-rose-100'
-                : tone === 'HONOR'
-                  ? 'border-l-[3px] border-l-gold-seal border-gold-seal/45 bg-gold-seal/15 text-amber-100'
-                  : entry.isPrivate
-                    ? 'border-l-[3px] border-l-gold-bright border-gold-seal/55 bg-night-slate/92 text-moon-cream'
-                    : 'border-l-[3px] border-l-night-rim border-night-rim/40 bg-night-deep/60 text-moon-cream';
             return (
-              <li
-                key={entry.id}
-                className={`rounded-lg border px-3 py-2 leading-snug md:px-2.5 md:py-1.5 ${toneClass}`}
-              >
-                {entry.isPrivate && (
-                  <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                    Private
-                  </span>
-                )}
-                <span>{formatCompactLog(entry)}</span>
+              <li key={entry.id}>
+                {idx > 0 && <InkRule />}
+                <div
+                  data-testid="dawn-recap-row"
+                  data-event-tone={tone}
+                  data-private={entry.isPrivate ? 'true' : 'false'}
+                  className={`flex items-center gap-2.5 px-1.5 py-2 text-[14px] leading-snug md:py-1.5 md:text-[15px] ${
+                    tone === 'PRIVATE' || tone === 'HONOR'
+                      ? 'font-medium text-gold-bright'
+                      : 'text-moon-cream'
+                  }`}
+                >
+                  <LogEventMark entry={entry} tone={tone} />
+                  <span className="min-w-0 flex-1">{formatCompactLog(entry)}</span>
+                </div>
               </li>
             );
           })
         )}
         {hiddenCount > 0 && (
-          <li className="text-center text-[0.65rem] text-moon-dim">
+          <li className="pt-1 text-center text-[0.7rem] text-moon-dim">
             +{hiddenCount} more in Full Log
           </li>
         )}
@@ -435,8 +452,9 @@ export function DawnRecapBody({
       {onDismiss && (
         <div
           data-testid="prompt-action-footer"
-          className="relative flex shrink-0 items-center justify-center border-t border-night-rim/35 pt-1.5"
+          className="relative flex shrink-0 flex-col items-center gap-2 pt-1"
         >
+          <InkRule className="w-full" />
           <button
             type="button"
             data-testid="dismiss-recap-btn"
@@ -719,6 +737,7 @@ export function CenterPrompt({
 }: CenterPromptProps) {
   const isPhone = useMediaQuery('(max-width: 767px)');
   const isLaptopPlus = useMediaQuery('(min-width: 1024px)');
+  const centerBounds = useCenterBoxBounds();
   const [houseCovered, setHouseCovered] = useState(false);
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [selectedDraftCardId, setSelectedDraftCardId] = useState<string | null>(null);
@@ -776,8 +795,11 @@ export function CenterPrompt({
   const activeCat = phaseToCategory(view.phase);
 
   const turnFrameClass = isMyTurn
-    ? 'ring-2 ring-gold-seal/75 shadow-[0_0_26px_rgba(200,162,86,0.22)]'
+    ? 'shadow-[0_0_28px_rgba(200,162,86,0.22),0_16px_36px_-6px_rgba(6,11,20,0.72)]'
     : '';
+  const fittedPanelSizeClass = isPhone
+    ? 'h-full w-full'
+    : 'h-auto w-full max-w-full max-h-full';
 
   const dispatchAction = (
     action: GameAction,
@@ -859,10 +881,11 @@ export function CenterPrompt({
         <div
           data-testid="peek-result-card"
           data-moment-id={peek.id}
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 overflow-hidden rounded-2xl border-2 border-gold-seal/80 shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md ${
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 overflow-hidden shadow-[0_0_32px_rgba(200,162,86,0.26)] backdrop-blur-md ${
             isLaptopPlus
-              ? 'flex-row items-center gap-5 p-4 text-left'
-              : 'flex-col gap-2 p-3 text-center'
+              ? 'h-auto w-fit max-w-full flex-row items-center gap-6 px-6 py-5 text-left'
+              : `${fittedPanelSizeClass} flex-col gap-2 p-3 text-center`
           }`}
         >
           {!isLaptopPlus && (
@@ -878,12 +901,14 @@ export function CenterPrompt({
 
           <div
             className={`relative flex min-h-0 flex-col items-center justify-center ${
-              isLaptopPlus ? 'h-full w-[46%] flex-none' : 'w-full flex-1'
+              isLaptopPlus ? 'flex-none' : isPhone ? 'w-full flex-1' : 'w-full flex-none'
             }`}
           >
             <SmartCardStage
               cardCount={1}
-              maxCardWidthPx={215}
+              fitToBounds={!isPhone}
+              chromeReserveH={isLaptopPlus ? 64 : 185}
+              maxCardWidthPx={210}
               minCardWidthPx={140}
             >
               {({ cardWidthPx }) => (
@@ -905,7 +930,9 @@ export function CenterPrompt({
 
           <div
             className={`relative flex flex-col ${
-              isLaptopPlus ? 'flex-1 items-start gap-3' : 'shrink-0 items-center gap-2'
+              isLaptopPlus
+                ? 'min-w-[180px] max-w-[240px] flex-1 items-start gap-3'
+                : 'shrink-0 items-center gap-2'
             }`}
           >
             {isLaptopPlus && (
@@ -919,7 +946,7 @@ export function CenterPrompt({
               </div>
             )}
 
-            <p className="w-full rounded-lg border border-gold-seal/45 bg-night-deep/75 px-3 py-2 text-sm font-semibold text-moon-cream">
+            <p className="w-full text-sm font-semibold leading-snug text-gold-bright">
               {line}
             </p>
 
@@ -940,7 +967,10 @@ export function CenterPrompt({
       <div
         data-testid="peek-result-card"
         data-moment-id={peek.id}
-        className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/80 p-3 text-center shadow-[0_0_32px_rgba(200,162,86,0.3)] backdrop-blur-md"
+        data-scroll-frame="true"
+        className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-4 text-center shadow-[0_0_32px_rgba(200,162,86,0.26)] backdrop-blur-md ${
+          isPhone ? 'h-full w-full' : 'h-auto w-fit max-w-full'
+        }`}
       >
         <div className="relative shrink-0">
           <span className="inline-flex items-center gap-1 rounded-full border border-gold-seal/70 bg-gold-seal/20 px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-gold-bright">
@@ -955,6 +985,8 @@ export function CenterPrompt({
           <SmartCardStage
             cardCount={cardCount}
             gapPx={12}
+            fitToBounds={!isPhone}
+            chromeReserveH={180}
             maxCardWidthPx={160}
             minCardWidthPx={105}
           >
@@ -989,14 +1021,14 @@ export function CenterPrompt({
             )}
           </SmartCardStage>
         ) : (
-          <div className="relative flex flex-1 items-center justify-center">
+          <div className="relative flex flex-1 items-center justify-center py-3">
             <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-gold-seal bg-gold-seal/15">
               <ShurikenTokenIcon className="h-10 w-10" />
             </div>
           </div>
         )}
 
-        <p className="relative shrink-0 rounded-lg border border-gold-seal/45 bg-night-deep/75 px-3 py-2 text-sm font-semibold text-moon-cream">
+        <p className="relative shrink-0 text-sm font-semibold text-gold-bright">
           {line}
         </p>
 
@@ -1019,8 +1051,9 @@ export function CenterPrompt({
       type="button"
       data-testid="kill-moment-card"
       data-moment-id={kill.id}
+      data-scroll-frame="true"
       onClick={onDismissKillMoment}
-      className="paper-panel paper-deckled flex w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border-2 border-seal-crimson bg-night-indigo/95 p-4 text-center shadow-[0_0_36px_rgba(158,56,66,0.5)] backdrop-blur-md"
+      className="scroll-panel flex w-full max-w-md flex-col items-center justify-center gap-2 overflow-hidden p-5 text-center shadow-[0_0_36px_rgba(158,56,66,0.45)] backdrop-blur-md"
     >
       <span className="rounded-full border border-seal-crimson/80 bg-seal-crimson/30 px-3 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-rose-100">
         Elimination
@@ -1047,7 +1080,10 @@ export function CenterPrompt({
       const standings = view.finalStandings ?? [];
       const visibleRows = isPhone ? standings.slice(0, 7) : standings;
       return (
-        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3 backdrop-blur-md md:h-auto md:p-3.5">
+        <div
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col justify-between gap-2 overflow-hidden p-3.5 backdrop-blur-md md:p-4 ${fittedPanelSizeClass}`}
+        >
           <div className="relative shrink-0 text-center">
             <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-gold-bright">
               <ShurikenTokenIcon className="h-4 w-4" />
@@ -1153,7 +1189,12 @@ export function CenterPrompt({
 
       const summary = view.lastRoundSummary;
       return (
-        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col justify-center gap-2.5 overflow-hidden rounded-2xl border-2 border-gold-seal/65 p-3.5 text-center backdrop-blur-md md:h-auto">
+        <div
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col justify-center gap-2.5 overflow-hidden p-4 text-center backdrop-blur-md ${
+            isPhone ? 'h-full w-full' : 'h-auto w-fit min-w-[300px] max-w-full'
+          }`}
+        >
           <p className="relative inline-flex items-center justify-center gap-1.5 text-[0.7rem] font-bold uppercase tracking-widest text-gold-bright">
             <CategoryIcon category="REVEAL" className="h-3.5 w-3.5" />
             Round {view.roundNumber} ·{' '}
@@ -1196,95 +1237,55 @@ export function CenterPrompt({
 
     if (!prompt) return null;
 
-    // HOUSE VIEW — Large House card (>= 200px wide on laptop & tablet, 60% width on phones), side-by-side on wide laptops so a 200x280px card fits effortlessly even at 720px tall
+    // HOUSE VIEW — Fitted scroll frame (~510x380 on laptop: 230px House card left, centered title + gold fade line + Ready right), NO duplicate "YOUR HOUSE" pill
     if (prompt.kind === 'HOUSE_VIEW') {
       const phoneHouseTarget =
         typeof window !== 'undefined' ? Math.round(window.innerWidth * 0.62) : 220;
       const sideBySide = isLaptopPlus && Boolean(self);
 
-      return (
-        <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 overflow-hidden rounded-2xl border backdrop-blur-md ${turnFrameClass} ${
-            sideBySide
-              ? 'flex-row items-center gap-5 p-4 text-left'
-              : 'flex-col gap-2 p-2.5 text-center md:p-3'
-          }`}
-        >
-          {!sideBySide && (
-            <div className="relative shrink-0">
-              {isMyTurn && <YourTurnPill label="Your House" />}
-              <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
-                Your House
-              </h2>
+      if (sideBySide && self) {
+        const houseCardW = centerBounds
+          ? Math.min(
+              230,
+              Math.max(
+                145,
+                Math.min(
+                  Math.floor(((centerBounds.maxH - 48) * 5) / 7),
+                  Math.floor(centerBounds.maxW - 265),
+                ),
+              ),
+            )
+          : 230;
+        return (
+          <div
+            data-testid="house-view-panel"
+            data-scroll-frame="true"
+            className={`scroll-panel flex h-auto w-fit max-w-full max-h-full min-h-0 flex-row items-center gap-5 overflow-hidden px-6 py-5 text-center backdrop-blur-md ${turnFrameClass}`}
+          >
+            <div className="relative flex flex-none items-center justify-center">
+              <HouseCardFrame
+                card={self.seenHouseCard}
+                covered={houseCovered}
+                coveredLabel="Tap to reveal"
+                customWidthPx={houseCardW}
+                onClick={() => {
+                  soundManager.play('house-flip');
+                  setHouseCovered((c) => !c);
+                }}
+              />
             </div>
-          )}
 
-          {self ? (
-            <div
-              className={`relative flex min-h-0 flex-col items-center justify-center ${
-                sideBySide ? 'h-full w-[46%] flex-none' : 'w-full flex-1'
-              }`}
-            >
-              <SmartCardStage
-                cardCount={1}
-                alignTop={!sideBySide}
-                minCardWidthPx={isPhone ? 140 : 195}
-                maxCardWidthPx={isPhone ? phoneHouseTarget : isLaptopPlus ? 230 : 300}
-              >
-                {({ cardWidthPx }) => (
-                  <HouseCardFrame
-                    card={self.seenHouseCard}
-                    covered={houseCovered}
-                    coveredLabel="Tap to reveal"
-                    customWidthPx={cardWidthPx}
-                    onClick={() => {
-                      soundManager.play('house-flip');
-                      setHouseCovered((c) => !c);
-                    }}
-                  />
-                )}
-              </SmartCardStage>
-            </div>
-          ) : (
-            <div className="relative flex flex-1 items-center justify-center">
-              <p className="text-xs text-moon-muted">
-                Players are checking their Houses
-              </p>
-            </div>
-          )}
-
-          {self && (
-            <div
-              className={`relative flex flex-col ${
-                sideBySide ? 'flex-1 items-start gap-3' : 'shrink-0 items-center gap-2'
-              }`}
-            >
-              {sideBySide && (
-                <div>
-                  {isMyTurn && (
-                    <div className="mb-1.5 flex justify-start">
-                      <span
-                        data-testid="your-turn-badge"
-                        className="inline-flex items-center gap-1.5 rounded-full border border-gold-bright/80 bg-gold-seal px-2.5 py-0.5 text-[0.65rem] font-extrabold uppercase tracking-widest text-night-deep shadow-[0_2px_0_var(--color-gold-deep),0_4px_14px_rgba(200,162,86,0.35)]"
-                      >
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-night-deep" />
-                        Your House
-                      </span>
-                    </div>
-                  )}
-                  <h2 className="font-brush text-2xl leading-tight text-moon-cream">
-                    Your House
-                  </h2>
-                </div>
-              )}
+            <div className="relative flex min-w-[155px] flex-col items-center justify-center gap-4 px-1 text-center">
+              <div className="flex flex-col items-center gap-2.5">
+                <h2 className="font-brush text-[26px] leading-tight text-moon-cream">
+                  Your House
+                </h2>
+                <div aria-hidden="true" className="gold-fade-rule" />
+              </div>
 
               <div
                 data-testid="prompt-action-footer"
-                className={`relative flex w-full shrink-0 flex-wrap items-center gap-2 ${
-                  sideBySide
-                    ? 'justify-start'
-                    : 'justify-center border-t border-night-rim/35 pt-2'
-                }`}
+                className="relative flex w-full shrink-0 items-center justify-center pt-1"
               >
                 <button
                   type="button"
@@ -1300,7 +1301,7 @@ export function CenterPrompt({
                       'card-play',
                     )
                   }
-                  className="btn-seal min-h-[44px] px-6 py-2 text-sm"
+                  className="btn-seal min-h-[50px] px-8 py-2.5 text-base"
                 >
                   {prompt.ready
                     ? 'Waiting for others'
@@ -1310,12 +1311,111 @@ export function CenterPrompt({
                 </button>
               </div>
             </div>
+          </div>
+        );
+      }
+
+      const tabletHouseCardW =
+        !isPhone && centerBounds
+          ? Math.min(250, Math.max(180, Math.floor(((centerBounds.maxH - 165) * 5) / 7)))
+          : 230;
+
+      return (
+        <div
+          data-testid="house-view-panel"
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col items-center gap-3 overflow-hidden text-center backdrop-blur-md ${turnFrameClass} ${
+            isPhone
+              ? 'h-full w-full justify-between p-3.5'
+              : 'h-auto w-fit max-w-full px-8 py-5'
+          }`}
+        >
+          <div className="relative flex shrink-0 flex-col items-center gap-2">
+            <h2 className="font-brush text-xl text-moon-cream sm:text-2xl">
+              Your House
+            </h2>
+            <div aria-hidden="true" className="gold-fade-rule" />
+          </div>
+
+          {self ? (
+            isPhone ? (
+              <div className="relative flex min-h-0 w-full flex-1 flex-col items-center justify-center">
+                <SmartCardStage
+                  cardCount={1}
+                  alignTop
+                  minCardWidthPx={140}
+                  maxCardWidthPx={phoneHouseTarget}
+                >
+                  {({ cardWidthPx }) => (
+                    <HouseCardFrame
+                      card={self.seenHouseCard}
+                      covered={houseCovered}
+                      coveredLabel="Tap to reveal"
+                      customWidthPx={cardWidthPx}
+                      onClick={() => {
+                        soundManager.play('house-flip');
+                        setHouseCovered((c) => !c);
+                      }}
+                    />
+                  )}
+                </SmartCardStage>
+              </div>
+            ) : (
+              <div className="relative flex flex-none items-center justify-center">
+                <HouseCardFrame
+                  card={self.seenHouseCard}
+                  covered={houseCovered}
+                  coveredLabel="Tap to reveal"
+                  customWidthPx={tabletHouseCardW}
+                  onClick={() => {
+                    soundManager.play('house-flip');
+                    setHouseCovered((c) => !c);
+                  }}
+                />
+              </div>
+            )
+          ) : (
+            <div className="relative flex flex-1 items-center justify-center py-4">
+              <p className="text-xs text-moon-muted">
+                Players are checking their Houses
+              </p>
+            </div>
+          )}
+
+          {self && (
+            <div
+              data-testid="prompt-action-footer"
+              className="relative flex w-full shrink-0 items-center justify-center pt-1"
+            >
+              <button
+                type="button"
+                data-testid="prompt-primary-btn"
+                disabled={prompt.ready || isLocked}
+                onClick={() =>
+                  dispatchAction(
+                    {
+                      type: 'READY_HOUSE_VIEW',
+                      playerId: playerId!,
+                      stepId,
+                    },
+                    'card-play',
+                  )
+                }
+                className="btn-seal min-h-[48px] px-8 py-2 text-sm"
+              >
+                {prompt.ready
+                  ? 'Waiting for others'
+                  : isLocked
+                    ? 'Confirming…'
+                    : 'Ready'}
+              </button>
+            </div>
           )}
         </div>
       );
     }
 
-    // NINJA DRAFT — Smart 1-row OR 2+1 card sizing, fixed-height text panel, worded numbers in brush title
+    // NINJA DRAFT — Smart 1-row OR 2+1 card sizing, fitted scroll frame on laptop/tablet
     if (prompt.kind === 'DRAFT_PICK') {
       const pack = self?.draftPack ?? [];
       const selectedCard =
@@ -1348,7 +1448,14 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 text-center backdrop-blur-md md:gap-2 md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2 overflow-hidden p-3 text-center backdrop-blur-md md:gap-2.5 md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : prompt.alreadyPicked
+                ? 'h-auto w-fit max-w-full'
+                : 'h-auto w-full max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             {isMyTurn && (
@@ -1426,7 +1533,9 @@ export function CenterPrompt({
                   gapPx={pack.length >= 3 ? 8 : 12}
                   allowTwoPlusOne={isPhone}
                   alignTop={!isLaptopPlus}
-                  maxCardWidthPx={isPhone ? 185 : isLaptopPlus ? 200 : 240}
+                  fitToBounds={!isPhone}
+                  chromeReserveH={225}
+                  maxCardWidthPx={isPhone ? 185 : isLaptopPlus ? 190 : 240}
                   testId="draft-card-row"
                 >
                 {({ cardWidthPx, useTwoPlusOne }) =>
@@ -1545,12 +1654,12 @@ export function CenterPrompt({
 
     // FIXED PHASE BEATS — short compact banner across center panel (never triggers layout jump)
     if (prompt.kind === 'PHASE_BEAT') {
-      const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       return (
         <div
           data-testid="phase-beat-banner"
-          className={`paper-panel paper-deckled flex items-center justify-between gap-2 overflow-hidden rounded-2xl border-2 px-4 py-2.5 text-left backdrop-blur-md ${
-            style ? style.border : 'border-gold-seal/65'
+          data-scroll-frame="true"
+          className={`scroll-panel flex items-center justify-between gap-3 overflow-hidden px-5 py-3 text-left backdrop-blur-md ${
+            isPhone ? 'w-full' : 'w-fit min-w-[280px] max-w-full'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -1575,12 +1684,11 @@ export function CenterPrompt({
       );
     }
 
-    // NIGHT DECLARE — single badge, auto-preselects when 1 playable card, dimmed hand when 0 matching cards
+    // NIGHT DECLARE — single badge (omitted when 0 matching cards so title isn't repeated), auto-preselects when 1 playable card, dimmed hand when 0 matching cards
     if (prompt.kind === 'DECLARE_PHASE') {
       const matchingSet = new Set(prompt.matchingCardIds);
       const matchingCards = (self?.hand ?? []).filter((c) => matchingSet.has(c.id));
       const allHandCards = self?.hand ?? [];
-      const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const selectedCard =
         matchingCards.find((c) => c.id === selectedDeclareCardId) ?? null;
       const hoveredCard =
@@ -1604,14 +1712,22 @@ export function CenterPrompt({
         }
       };
 
+      const showPhasePill =
+        isMyTurn && prompt.canAct && !prompt.alreadyDeclared && matchingCards.length > 0;
+
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 p-2.5 text-center backdrop-blur-md md:p-3 ${
-            style ? style.border : 'border-night-rim'
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : prompt.canAct && !prompt.alreadyDeclared
+                ? 'h-auto w-full max-w-full'
+                : 'h-auto w-fit min-w-[280px] max-w-full'
           } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            {isMyTurn && (
+            {showPhasePill && (
               <YourTurnPill label={`${shortPhaseTitle(view.phase)}`} />
             )}
             {(!prompt.canAct || prompt.alreadyDeclared || matchingCards.length === 0) && (
@@ -1632,7 +1748,9 @@ export function CenterPrompt({
                   <SmartCardStage
                     cardCount={matchingCards.length}
                     gapPx={10}
-                    maxCardWidthPx={isPhone ? 185 : 160}
+                    fitToBounds={!isPhone}
+                    chromeReserveH={215}
+                    maxCardWidthPx={isPhone ? 185 : 165}
                     testId="declare-card-row"
                   >
                     {({ cardWidthPx }) => (
@@ -1668,11 +1786,13 @@ export function CenterPrompt({
                 </>
               ) : (
                 /* No matching card: show dimmed hand cards so the panel never feels like an empty box */
-                <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden">
+                <div className={`relative flex min-h-0 flex-col items-center justify-center gap-2 overflow-hidden ${isPhone ? 'flex-1' : 'flex-none py-1'}`}>
                   {allHandCards.length > 0 ? (
                     <SmartCardStage
                       cardCount={allHandCards.length}
                       gapPx={10}
+                      fitToBounds={!isPhone}
+                      chromeReserveH={175}
                       maxCardWidthPx={isPhone ? 155 : 140}
                       testId="dimmed-hand-row"
                     >
@@ -1774,18 +1894,18 @@ export function CenterPrompt({
       const actor = view.players.find((p) => p.id === prompt.actorId);
       const actorName = actor?.name ?? prompt.actorId;
       const targetNames = prompt.targetIds.map((id) => nameOf(view.players, id));
-      const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const publicCard = buildPublicDisplayCard(prompt.cardKind, actor);
       const cardLabel = formatCardLabel(publicCard);
 
       return (
         <div
           data-testid="waiting-action-panel"
-          className={`paper-panel paper-deckled flex flex-col overflow-hidden rounded-2xl border text-left backdrop-blur-md ${
+          data-scroll-frame="true"
+          className={`scroll-panel flex flex-col overflow-hidden text-left backdrop-blur-md ${
             isPhone
-              ? 'h-full justify-between gap-3 p-3.5'
-              : 'gap-3 p-4'
-          } ${style ? style.border : 'border-night-rim'}`}
+              ? 'h-full w-full justify-between gap-3 p-4'
+              : 'h-auto w-fit max-w-full gap-3.5 px-5 py-4'
+          }`}
         >
           <NightPhaseTracker currentPhase={view.phase} spacious={isPhone} />
 
@@ -1838,8 +1958,11 @@ export function CenterPrompt({
       return (
         <div
           data-testid="waiting-action-panel"
-          className={`paper-panel paper-deckled flex flex-col overflow-hidden rounded-2xl border-2 border-seal-crimson/80 text-left backdrop-blur-md ${
-            isPhone ? 'h-full justify-between gap-3 p-3.5' : 'gap-3 p-4'
+          data-scroll-frame="true"
+          className={`scroll-panel flex flex-col overflow-hidden text-left shadow-[0_0_28px_rgba(158,56,66,0.3)] backdrop-blur-md ${
+            isPhone
+              ? 'h-full w-full justify-between gap-3 p-4'
+              : 'h-auto w-fit max-w-full gap-3.5 px-5 py-4'
           }`}
         >
           <NightPhaseTracker currentPhase={view.phase} spacious={isPhone} />
@@ -1900,7 +2023,10 @@ export function CenterPrompt({
       };
 
       return (
-        <div className="paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-seal-crimson p-2.5 text-center shadow-[0_0_32px_rgba(158,56,66,0.38)] backdrop-blur-md md:p-3">
+        <div
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2 overflow-hidden p-3 text-center shadow-[0_0_32px_rgba(158,56,66,0.36)] backdrop-blur-md md:p-4 ${fittedPanelSizeClass}`}
+        >
           <div className="relative shrink-0">
             <YourTurnPill label="Under Attack" />
             <h2 className="font-brush text-base text-moon-cream sm:text-xl">
@@ -1915,6 +2041,8 @@ export function CenterPrompt({
               <SmartCardStage
                 cardCount={reactCards.length}
                 gapPx={10}
+                fitToBounds={!isPhone}
+                chromeReserveH={215}
                 maxCardWidthPx={isPhone ? 185 : 165}
                 testId="react-card-row"
               >
@@ -2003,9 +2131,8 @@ export function CenterPrompt({
       );
     }
 
-    // ACTOR: PICK SINGLE TARGET — card context strip, action-specific button, laptop picks via ring seats!
+    // ACTOR: PICK SINGLE TARGET — card context strip, action-specific button, NO duplicate "Pick a Player" pill
     if (prompt.kind === 'PICK_TARGET') {
-      const style = activeCat ? CATEGORY_STYLES[activeCat] : null;
       const chosenId = selectedTargets[0] ?? null;
       const chosenPlayer = view.players.find((p) => p.id === chosenId) ?? null;
       const chosenLabel = chosenPlayer
@@ -2038,13 +2165,17 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-2.5 text-center backdrop-blur-md md:p-3 ${
-            style ? style.border : 'border-gold-seal/70'
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : isLaptopPlus
+                ? 'h-auto w-fit min-w-[320px] max-w-full'
+                : 'h-auto w-full max-w-full'
           } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Pick a Player" />
-            <h2 className="font-brush text-lg text-moon-cream">
+            <h2 className="font-brush text-lg text-moon-cream sm:text-xl">
               Pick a player
             </h2>
           </div>
@@ -2052,17 +2183,17 @@ export function CenterPrompt({
           <PlayedCardContextStrip cardKind={prompt.cardKind} />
 
           {isLaptopPlus ? (
-            <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-2">
+            <div className="relative flex flex-none flex-col items-center justify-center gap-1.5 px-2 py-1">
               <p className="text-xs text-moon-muted">
                 {chosenPlayer
                   ? chosenPlayer.id === playerId
                     ? 'You'
                     : chosenPlayer.name
-                  : 'Pick a player'}
+                  : 'Click a seat around the table'}
               </p>
             </div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+            <div className={`relative flex min-h-0 items-center justify-center overflow-hidden ${isPhone ? 'flex-1' : 'flex-none py-1'}`}>
               <CompactTargetGrid
                 players={view.players}
                 validTargetIds={prompt.validTargetIds}
@@ -2118,7 +2249,14 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : isLaptopPlus
+                ? 'h-auto w-fit min-w-[320px] max-w-full'
+                : 'h-auto w-full max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label={`Pick Two (${selectedTargets.length}/2)`} />
@@ -2130,17 +2268,17 @@ export function CenterPrompt({
           <PlayedCardContextStrip cardKind="SHAPESHIFTER" />
 
           {isLaptopPlus ? (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+            <div className="relative flex flex-none items-center justify-center px-2 py-1">
               <p className="text-xs text-moon-muted">
                 {nameA && nameB
                   ? `${nameA} and ${nameB}`
                   : nameA
                     ? 'Pick one more'
-                    : 'Pick a player'}
+                    : 'Click two seats around the table'}
               </p>
             </div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+            <div className={`relative flex min-h-0 items-center justify-center overflow-hidden ${isPhone ? 'flex-1' : 'flex-none py-1'}`}>
               <CompactTargetGrid
                 players={view.players}
                 validTargetIds={prompt.validTargetIds}
@@ -2186,10 +2324,13 @@ export function CenterPrompt({
       const nameB = nameOf(view.players, prompt.targetBId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone ? 'h-full w-full' : 'h-auto w-fit max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
-            <YourTurnPill label="Shapeshifter · Swap?" />
+            <YourTurnPill label="Shapeshifter" />
             <h2 className="font-brush text-lg text-moon-cream">
               Swap these two Houses?
             </h2>
@@ -2198,6 +2339,8 @@ export function CenterPrompt({
           <SmartCardStage
             cardCount={2}
             gapPx={16}
+            fitToBounds={!isPhone}
+            chromeReserveH={165}
             extraHeightReservePx={24}
             maxCardWidthPx={160}
           >
@@ -2287,7 +2430,8 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:gap-2 md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2 overflow-hidden p-3 text-center backdrop-blur-md md:gap-2.5 md:p-4 ${fittedPanelSizeClass} ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Grave Digger" />
@@ -2299,7 +2443,9 @@ export function CenterPrompt({
           <SmartCardStage
             cardCount={prompt.offeredCards.length}
             gapPx={10}
-            maxCardWidthPx={isPhone ? 185 : 160}
+            fitToBounds={!isPhone}
+            chromeReserveH={225}
+            maxCardWidthPx={isPhone ? 185 : 165}
             testId="grave-digger-card-row"
           >
             {({ cardWidthPx }) => (
@@ -2406,7 +2552,10 @@ export function CenterPrompt({
       const targetName = nameOf(view.players, prompt.targetId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:px-6 md:py-4 ${
+            isPhone ? 'h-full w-full' : 'h-auto w-fit max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Troublemaker · Expose?" />
@@ -2415,7 +2564,12 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          <SmartCardStage cardCount={1} maxCardWidthPx={210}>
+          <SmartCardStage
+            cardCount={1}
+            fitToBounds={!isPhone}
+            chromeReserveH={165}
+            maxCardWidthPx={210}
+          >
             {({ cardWidthPx }) => (
               <HouseCardFrame card={prompt.houseCard} customWidthPx={cardWidthPx} />
             )}
@@ -2464,7 +2618,14 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : isLaptopPlus
+                ? 'h-auto w-fit min-w-[320px] max-w-full'
+                : 'h-auto w-full max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant" />
@@ -2476,13 +2637,13 @@ export function CenterPrompt({
           <PlayedCardContextStrip cardKind="SPIRIT_MERCHANT" />
 
           {isLaptopPlus ? (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+            <div className="relative flex flex-none items-center justify-center px-2 py-1">
               <p className="text-xs text-moon-muted">
-                {activeTarget ? activeTarget.name : 'Pick a player'}
+                {activeTarget ? activeTarget.name : 'Click a seat around the table'}
               </p>
             </div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+            <div className={`relative flex min-h-0 items-center justify-center overflow-hidden ${isPhone ? 'flex-1' : 'flex-none py-1'}`}>
               <CompactTargetGrid
                 players={view.players}
                 validTargetIds={prompt.validTargetIds}
@@ -2558,7 +2719,10 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone ? 'h-full w-full' : 'h-auto w-fit min-w-[340px] max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Spirit Merchant · Swap?" />
@@ -2661,7 +2825,14 @@ export function CenterPrompt({
 
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-rose-400/70 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:p-4 ${
+            isPhone
+              ? 'h-full w-full'
+              : isLaptopPlus
+                ? 'h-auto w-fit min-w-[320px] max-w-full'
+                : 'h-auto w-full max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Thief" />
@@ -2673,13 +2844,13 @@ export function CenterPrompt({
           <PlayedCardContextStrip cardKind="THIEF" />
 
           {isLaptopPlus ? (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+            <div className="relative flex flex-none items-center justify-center px-2 py-1">
               <p className="text-xs text-moon-muted">
-                {chosenThiefTarget ? chosenThiefTarget.name : 'Pick a player'}
+                {chosenThiefTarget ? chosenThiefTarget.name : 'Click a seat around the table'}
               </p>
             </div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+            <div className={`relative flex min-h-0 items-center justify-center overflow-hidden ${isPhone ? 'flex-1' : 'flex-none py-1'}`}>
               <CompactTargetGrid
                 players={view.players}
                 validTargetIds={prompt.validTargetIds}
@@ -2745,7 +2916,10 @@ export function CenterPrompt({
       const targetName = nameOf(view.players, prompt.targetId);
       return (
         <div
-          className={`paper-panel paper-deckled flex h-full max-h-full min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 border-indigo-400/80 p-2.5 text-center backdrop-blur-md md:p-3 ${turnFrameClass}`}
+          data-scroll-frame="true"
+          className={`scroll-panel flex max-h-full min-h-0 flex-col gap-2.5 overflow-hidden p-3 text-center backdrop-blur-md md:px-6 md:py-4 ${
+            isPhone ? 'h-full w-full' : 'h-auto w-fit max-w-full'
+          } ${turnFrameClass}`}
         >
           <div className="relative shrink-0">
             <YourTurnPill label="Shinobi · Kill or Spare?" />
@@ -2754,7 +2928,12 @@ export function CenterPrompt({
             </h2>
           </div>
 
-          <SmartCardStage cardCount={1} maxCardWidthPx={210}>
+          <SmartCardStage
+            cardCount={1}
+            fitToBounds={!isPhone}
+            chromeReserveH={165}
+            maxCardWidthPx={210}
+          >
             {({ cardWidthPx }) => (
               <HouseCardFrame card={prompt.houseCard} customWidthPx={cardWidthPx} />
             )}
@@ -2828,9 +3007,13 @@ export function CenterPrompt({
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.2, ease: 'easeOut' }}
-      className={`flex h-full min-h-0 max-h-full flex-col overflow-hidden ${
-        phoneAlignTop ? 'justify-start' : 'justify-center'
-      }`}
+      className={
+        isPhone
+          ? `flex h-full min-h-0 max-h-full w-full flex-col overflow-hidden ${
+              phoneAlignTop ? 'justify-start' : 'justify-center'
+            }`
+          : 'pointer-events-auto flex max-h-full max-w-full items-center justify-center overflow-hidden'
+      }
     >
       {renderContent()}
     </motion.div>

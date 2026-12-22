@@ -449,11 +449,12 @@ test.describe('Part 3: Admin Test Table with Bots & Device Previews', () => {
     const wideWith2Cards = await measureLayout();
     expect(wideWith2Cards.handH).toBe(252);
 
-    // Fast-forward to Round 2 via "Next Round" button
+    // Fast-forward to Round 2 via "Next Round" button -> played card chips MUST clear at start of new round!
     await page.getByTestId('test-next-round-btn').click();
     await expect(page.getByRole('heading', { name: /Your House|Final Standings/ })).toBeVisible({
       timeout: 12_000,
     });
+    await expect(page.locator('[data-testid^="seat-played-card-"]')).toHaveCount(0);
 
     // Check "Show admin bar" pill in header overlaps ZERO sibling data-testid elements at 360x740, 390x844, 768x1024, 1366x768
     await page.getByTestId('hide-admin-bar-btn').click();

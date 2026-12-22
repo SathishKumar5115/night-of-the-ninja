@@ -305,14 +305,17 @@ export function HomeScreen({
         <div className="relative space-y-3">
           {!currentUser && (
             <label className="block">
-              <span className="text-xs font-semibold uppercase tracking-wider text-moon-muted">
-                Guest Name
+              <span className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-moon-muted">
+                <span>Guest Name</span>
+                <span className="font-mono text-[0.68rem] text-moon-dim">
+                  {name.length}/20
+                </span>
               </span>
               <input
                 type="text"
                 value={name}
-                maxLength={32}
-                onChange={(e) => setName(e.target.value)}
+                maxLength={20}
+                onChange={(e) => setName(e.target.value.slice(0, 20))}
                 placeholder="e.g. Kenji"
                 className="paper-input mt-1 w-full px-3.5 py-2.5 text-sm"
               />

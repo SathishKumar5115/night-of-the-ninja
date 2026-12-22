@@ -1,4 +1,4 @@
-import type { GamePhase, PublicLogEntry } from '@notn/shared';
+import type { GamePhase, NinjaCardCategory, PublicLogEntry } from '@notn/shared';
 
 export interface ToastNotice {
   id: string;
@@ -70,12 +70,17 @@ export function isKillLog(entry: PublicLogEntry): boolean {
 }
 
 /**
- * Classifies a log entry's tone for the 3px left accent edge on desktop side panel.
+ * Classifies a log entry's tone for seals and ink-line log marks.
+ * Private entries always get PRIVATE (crossed eye + gold text) in logs/recap;
+ * public Honor awards get HONOR (gold star seal); kills get KILL (crimson blade seal).
  */
 export function classifyLogTone(entry: PublicLogEntry): LogEventTone {
   const t = entry.text;
   if (isKillLog(entry)) {
     return 'KILL';
+  }
+  if (entry.isPrivate) {
+    return 'PRIVATE';
   }
   if (
     t.startsWith('You drew a ') ||
@@ -89,10 +94,42 @@ export function classifyLogTone(entry: PublicLogEntry): LogEventTone {
   ) {
     return 'HONOR';
   }
-  if (entry.isPrivate) {
-    return 'PRIVATE';
-  }
   return 'NEUTRAL';
+}
+
+/**
+ * Infers the relevant Ninja card category icon for a public neutral log line
+ * (e.g. Trickster shuffle for swaps/Thief/Troublemaker, Reaction shield, Spy eye, etc.).
+ */
+export function inferLogCategory(entry: PublicLogEntry): NinjaCardCategory | null {
+  const t = entry.text;
+  if (t.includes('Mirror Monk') || t.includes('Martyr')) return 'REACTION';
+  if (
+    t.includes('Shapeshifter') ||
+    t.includes('Grave Digger') ||
+    t.includes('Troublemaker') ||
+    t.includes('Spirit Merchant') ||
+    t.includes('Thief') ||
+    t.includes('Judge') ||
+    t.includes('swapped') ||
+    t.includes('swaps') ||
+    t.includes('stole')
+  ) {
+    return 'TRICKSTER';
+  }
+  if (t.includes('Shinobi')) return 'SHINOBI';
+  if (t.includes('Blind Assassin')) return 'BLIND_ASSASSIN';
+  if (t.includes('Mystic')) return 'MYSTIC';
+  if (t.includes('Spy')) return 'SPY';
+  if (t.includes('Mastermind') || entry.phase === 'HOUSE_REVEAL' || entry.phase === 'SCORING') {
+    return 'REVEAL';
+  }
+  if (entry.phase === 'NIGHT_SPY') return 'SPY';
+  if (entry.phase === 'NIGHT_MYSTIC') return 'MYSTIC';
+  if (entry.phase === 'NIGHT_TRICKSTER') return 'TRICKSTER';
+  if (entry.phase === 'NIGHT_BLIND_ASSASSIN') return 'BLIND_ASSASSIN';
+  if (entry.phase === 'NIGHT_SHINOBI') return 'SHINOBI';
+  return null;
 }
 
 export function getLogGroupLabel(round: number, phase: GamePhase): string {

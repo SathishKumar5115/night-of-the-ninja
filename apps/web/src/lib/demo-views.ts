@@ -311,6 +311,8 @@ export function getDemoFixture(screen: string): DemoFixture | null {
 
     case 'night-declare': {
       const decPlayers = makePlayers(7);
+      decPlayers[1]!.playedCards = [DEMO_CARDS.mystic4!];
+      decPlayers[2]!.playedCards = [DEMO_CARDS.spy2!, DEMO_CARDS.shapeshifter!];
       decPlayers[3]!.alive = false;
       decPlayers[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
       return {
@@ -341,6 +343,144 @@ export function getDemoFixture(screen: string): DemoFixture | null {
             canAct: true,
             alreadyDeclared: false,
             matchingCardIds: ['shapeshifter-1', 'spirit_merchant-4'],
+          },
+        },
+      };
+    }
+
+    case 'night-5p-strip': {
+      // 5-player night turn showing acting player (gold ring+glow), target (crimson ring),
+      // crossed eye (private peek), open eye (public House), and 2 played Ninja cards.
+      const p5 = makePlayers(5);
+      p5[1]!.playedCards = [DEMO_CARDS.spy2!];
+      p5[2]!.playedCards = [DEMO_CARDS.mystic4!, DEMO_CARDS.shapeshifter!];
+      p5[3]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'RESOLVE',
+          players: p5,
+          log: [
+            ...base.log,
+            {
+              id: 'log-p5-tm',
+              round: 2,
+              phase: 'NIGHT_TRICKSTER',
+              timestamp: Date.now() - 1_500,
+              text: "Ren's Mystic inspects Aiko.",
+              isPrivate: false,
+            },
+          ],
+          prompt: {
+            kind: 'WAITING_FOR_ACTION',
+            actorId: 'p-3',
+            cardKind: 'SHAPESHIFTER',
+            targetIds: ['p-4'],
+          },
+        },
+      };
+    }
+
+    case 'strip-5p-turn': {
+      // Phone focus-mode 5p night turn: Ren acting (gold+glow, 2 played cards), Kenji targeted (crimson),
+      // Aiko crossed eye (private Crane 1, 1 played card), Sora open eye (public Crane 2).
+      const p5 = makePlayers(5);
+      p5[1]!.playedCards = [DEMO_CARDS.spy2!];
+      p5[2]!.playedCards = [DEMO_CARDS.mystic4!, DEMO_CARDS.shinobi3!];
+      p5[3]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_SHINOBI',
+          nightStep: 'REACT',
+          players: p5,
+          self: {
+            ...base.self!,
+            hand: [DEMO_CARDS.mirrorMonk!, DEMO_CARDS.martyr!],
+          },
+          prompt: {
+            kind: 'REACT_TO_KILL',
+            attackerId: 'p-3',
+            sourceCardKind: 'SHINOBI',
+            playableReactionCardIds: ['mirror_monk-c1', 'martyr-c1'],
+          },
+        },
+      };
+    }
+
+    case 'strip-11p-turn': {
+      // Phone focus-mode 11p crowded night turn at 360x740: Ren acting (gold+glow, 2 played cards),
+      // Kenji targeted (crimson), Aiko crossed eye, Taro open eye, Sora out.
+      const p11 = makePlayers(11);
+      p11[1]!.playedCards = [DEMO_CARDS.spy2!];
+      p11[2]!.playedCards = [DEMO_CARDS.mystic4!, DEMO_CARDS.shinobi3!];
+      p11[3]!.alive = false;
+      p11[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_SHINOBI',
+          nightStep: 'REACT',
+          players: p11,
+          self: {
+            ...base.self!,
+            hand: [DEMO_CARDS.mirrorMonk!, DEMO_CARDS.martyr!],
+          },
+          prompt: {
+            kind: 'REACT_TO_KILL',
+            attackerId: 'p-3',
+            sourceCardKind: 'SHINOBI',
+            playableReactionCardIds: ['mirror_monk-c1', 'martyr-c1'],
+          },
+        },
+      };
+    }
+
+    case 'long-name-5p': {
+      const p5 = makePlayers(5);
+      p5[1]!.name = 'MoonlitKatanaMasters'; // 20-char single word
+      p5[1]!.playedCards = [DEMO_CARDS.spy2!, DEMO_CARDS.shapeshifter!];
+      p5[3]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'DECLARE',
+          players: p5,
+          prompt: {
+            kind: 'DECLARE_PHASE',
+            canAct: true,
+            alreadyDeclared: false,
+            matchingCardIds: ['spy-2'],
+          },
+        },
+      };
+    }
+
+    case 'long-name-11p': {
+      const p11 = makePlayers(11);
+      p11[1]!.name = 'MoonlitKatanaMasters'; // 20-char single word
+      p11[1]!.playedCards = [DEMO_CARDS.spy2!, DEMO_CARDS.mystic4!];
+      p11[2]!.playedCards = [DEMO_CARDS.shapeshifter!];
+      p11[4]!.alive = false;
+      p11[5]!.revealedHouse = { id: 'crane-2', house: 'CRANE', rank: 2 };
+      return {
+        playerId: 'p-1',
+        view: {
+          ...base,
+          phase: 'NIGHT_TRICKSTER',
+          nightStep: 'DECLARE',
+          players: p11,
+          prompt: {
+            kind: 'DECLARE_PHASE',
+            canAct: true,
+            alreadyDeclared: false,
+            matchingCardIds: ['spy-2'],
           },
         },
       };

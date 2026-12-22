@@ -157,6 +157,57 @@ html[data-title-font='plain'] .font-brush {
     0 22px 42px -10px rgba(6, 11, 20, 0.65);
 }
 
+/* Mounted-scroll center panel frame (used across laptop, tablet, and phone):
+   rounded 16px, night-slate -> night-indigo 94% gradient, 1px outer line in washi-edge 55%,
+   second 1px inner line in washi-edge 25% inset 5px inside it, soft drop shadow. */
+.scroll-panel {
+  position: relative;
+  border-radius: 16px;
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--color-night-slate) 94%, transparent) 0%,
+    color-mix(in srgb, var(--color-night-indigo) 94%, transparent) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--color-washi-edge) 55%, transparent);
+  box-shadow:
+    0 16px 36px -6px rgba(6, 11, 20, 0.72),
+    0 5px 14px -3px rgba(6, 11, 20, 0.52);
+}
+
+.scroll-panel::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: url('/art/booklet-paper-640.webp');
+  background-size: 360px 360px;
+  opacity: 0.05;
+  mix-blend-mode: soft-light;
+}
+
+.scroll-panel::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 5px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--color-washi-edge) 25%, transparent);
+}
+
+/* Short antique-gold rule fading at both ends (used under centered scroll titles) */
+.gold-fade-rule {
+  width: 60px;
+  height: 2px;
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--color-gold-bright) 35%,
+    var(--color-gold-bright) 65%,
+    transparent 100%
+  );
+}
+
 /* Elevated cut-paper slate sheet (seat cards, sub-cards, HUD bars) */
 .paper-sheet {
   background-color: color-mix(in srgb, var(--color-night-slate) 90%, transparent);

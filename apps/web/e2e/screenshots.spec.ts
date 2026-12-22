@@ -17,14 +17,14 @@ const VIEWPORTS = [
 const SCREENS = [
   { id: 'home', url: '/', hasTable: false, hasTimer: false, yourTurn: false },
   { id: 'lobby', url: '/?demo=lobby', hasTable: false, hasTimer: false, yourTurn: false },
-  { id: 'house-view', url: '/?demo=house-view', hasTable: true, hasTimer: true, yourTurn: true },
+  { id: 'house-view', url: '/?demo=house-view', hasTable: true, hasTimer: true, yourTurn: false },
   { id: 'draft', url: '/?demo=draft', hasTable: true, hasTimer: true, yourTurn: true },
   { id: 'table-4p', url: '/?demo=table-4p', hasTable: true, hasTimer: true, yourTurn: true },
   { id: 'table-11p', url: '/?demo=table-11p', hasTable: true, hasTimer: true, yourTurn: true },
   { id: 'night-declare', url: '/?demo=night-declare', hasTable: true, hasTimer: true, yourTurn: true },
   { id: 'night-waiting', url: '/?demo=night-waiting', hasTable: true, hasTimer: true, yourTurn: false },
   { id: 'night-react', url: '/?demo=night-react', hasTable: true, hasTimer: true, yourTurn: true },
-  { id: 'pick-target', url: '/?demo=pick-target', hasTable: true, hasTimer: true, yourTurn: true },
+  { id: 'pick-target', url: '/?demo=pick-target', hasTable: true, hasTimer: true, yourTurn: false },
   { id: 'grave-digger', url: '/?demo=grave-digger', hasTable: true, hasTimer: true, yourTurn: true },
   { id: 'house-reveal', url: '/?demo=house-reveal', hasTable: true, hasTimer: true, yourTurn: false },
   { id: 'game-over', url: '/?demo=game-over', hasTable: true, hasTimer: false, yourTurn: false },
@@ -246,13 +246,15 @@ for (const vp of VIEWPORTS) {
           }
         }
 
-        // Verify seat notes render ONLY when present, show private intel + swap marker, and support private guess tags
+        // Verify eye badges replace old PRIVATE pill notes on desktop seats
         if (screen.id === 'night-declare' && vp.width >= 1280) {
-          await expect(page.getByTestId('desktop-seat-notes-1')).toBeVisible();
-          await expect(page.getByTestId('desktop-seat-notes-1')).toContainText('Crane #1');
-          await expect(page.getByTestId('desktop-seat-notes-4')).toContainText('before swap');
-          // Seat without private intel or guess takes zero notes space
-          await expect(page.getByTestId('desktop-seat-notes-3')).toHaveCount(0);
+          await expect(page.getByTestId('seat-eye-badge-1')).toBeVisible();
+          await expect(page.getByTestId('seat-eye-badge-1')).toContainText('Crane 1');
+          await expect(page.getByTestId('seat-eye-badge-1')).toHaveAttribute('data-eye-visibility', 'private');
+          await expect(page.getByTestId('seat-eye-badge-5')).toContainText('Crane 2');
+          await expect(page.getByTestId('seat-eye-badge-5')).toHaveAttribute('data-eye-visibility', 'public');
+          // Seat without known House shows no eye badge
+          await expect(page.getByTestId('seat-eye-badge-3')).toHaveCount(0);
         }
 
         // Verify 5:7 aspect ratio & WebP srcset on visible cards
@@ -281,7 +283,7 @@ for (const vp of VIEWPORTS) {
           await expect(page.getByTestId('seat-notes-modal')).toBeVisible();
           await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Lotus?' }).click();
           await page.getByTestId('seat-notes-modal').getByRole('button', { name: 'Close' }).click();
-          await expect(page.getByTestId('desktop-seat-notes-3')).toContainText('Lotus?');
+          await expect(page.getByTestId('desktop-seat-3')).toContainText('Lotus?');
         }
         if (screen.id === 'night-waiting' && vp.isMobile) {
           await page.getByTestId('mobile-seat-3').click();
@@ -875,29 +877,32 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await expect(page.getByTestId('peek-result-card')).toHaveCount(0);
   });
 
-  test('Prompt 09: phone/tablet strip dashed & solid rings, player bottom sheet sections, waiting tracker, Dawn reveal grid, and <=48px vertical gap check', async ({
+  test('Prompt 10: eye badges, status rings & dimming, played cards, long names, ink-line Dawn/log seals, mounted scroll frame, fitted House panel, and no duplicate pills', async ({
     page,
   }) => {
-    // 1. Night declare on phone shows dashed ring on Aiko (private Mystic peek) & solid ring on Taro (public House)
+    // 1. Eye badges, played card chips, player bottom sheet, and zero intel rings on phone
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?demo=night-declare', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
 
-    await expect(page.getByTestId('strip-player-0')).toHaveAttribute('data-ring-style', 'solid');
-    await expect(page.getByTestId('strip-player-0')).toHaveAttribute('data-ring-color', 'GOLD');
-    await expect(page.getByTestId('strip-player-1')).toHaveAttribute('data-ring-style', 'dashed');
-    await expect(page.getByTestId('strip-player-1')).toHaveAttribute('data-ring-color', 'CRANE');
-    await expect(page.getByTestId('strip-player-5')).toHaveAttribute('data-ring-style', 'solid');
-    await expect(page.getByTestId('strip-player-5')).toHaveAttribute('data-ring-color', 'CRANE');
+    // Zero intel dashed rings remain anywhere
+    await expect(page.getByTestId('standee-dashed-ring')).toHaveCount(0);
+    // Aiko (seat 1) has private crossed eye + Crane 1; Taro (seat 5) has public open eye + Crane 2
+    await expect(page.getByTestId('seat-eye-badge-1')).toHaveAttribute('data-eye-visibility', 'private');
+    await expect(page.locator('[data-testid="seat-eye-badge-1"] [data-icon="crossed-eye"]')).toHaveCount(1);
+    await expect(page.getByTestId('seat-eye-badge-5')).toHaveAttribute('data-eye-visibility', 'public');
+    await expect(page.locator('[data-testid="seat-eye-badge-5"] [data-icon="open-eye"]')).toHaveCount(1);
+    // Ren (seat 2) played two cards -> 2 card chips shown
+    await expect(page.locator('[data-testid^="seat-played-card-2-"]')).toHaveCount(2);
 
-    // Tapping Aiko opens bottom sheet with ONLY YOU KNOW (source line), EVERYONE KNOWS, and YOUR NOTES
+    // Tapping Aiko opens bottom sheet with ONLY YOU KNOW (source line), EVERYONE KNOWS (played card), and YOUR NOTES
     await page.getByTestId('strip-player-1').click();
     const sheet = page.getByTestId('seat-notes-modal');
     await expect(sheet).toBeVisible();
     await expect(sheet).toHaveAttribute('data-sheet-variant', 'bottom-sheet');
     await expect(sheet.getByTestId('sheet-only-you-know')).toContainText('House Crane #1, House Leader');
     await expect(sheet.getByTestId('sheet-only-you-know')).toContainText('From your Mystic, night 2');
-    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('Nothing played yet this round');
+    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('Played Mystic #4');
     await expect(sheet.getByPlaceholder('Your guess')).toBeVisible();
     await page.getByTestId('close-player-sheet-btn').click();
     await expect(sheet).toHaveCount(0);
@@ -909,56 +914,301 @@ test.describe('Play-test Polish: Zero Scroll, Readable Names, Brush-Digit Guard,
     await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('House Crane #2');
     await page.getByTestId('close-player-sheet-btn').click();
 
-    // 2. Waiting panel shows Night Phase Tracker, face-up played card (Shapeshifter), viewer != actor (Kenji watches Ren), washi backing
-    await page.goto('/?demo=night-waiting&preview=1', { waitUntil: 'networkidle' });
-    await page.waitForTimeout(250);
-    await expect(page.getByTestId('waiting-action-panel')).toContainText('Waiting for Ren');
-    await expect(page.getByTestId('night-phase-tracker')).toBeVisible();
-    await expect(
-      page.locator('[data-testid="waiting-action-panel"] [data-card-kind="SHAPESHIFTER"]'),
-    ).toBeVisible();
-    const washiBg = await page.evaluate(() => {
-      const backing = document.querySelector('[data-testid="standee-washi-backing"] > div');
-      return backing ? getComputedStyle(backing).backgroundColor : '';
-    });
-    expect(washiBg).toBe('rgb(234, 224, 204)');
+    // Tapping Ren lists BOTH played cards by name
+    await page.getByTestId('strip-player-2').click();
+    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('Played Spy #2');
+    await expect(sheet.getByTestId('sheet-everyone-knows')).toContainText('Played Shapeshifter #1');
+    await page.getByTestId('close-player-sheet-btn').click();
 
-    // 3. No empty vertical gap > 48px between main panel and bottom bar at 360x740, 390x844, and 768x1024
-    for (const vp of [
-      { width: 360, height: 740 },
-      { width: 390, height: 844 },
-      { width: 768, height: 1024 },
-    ]) {
-      await page.setViewportSize(vp);
-      for (const demo of ['draft', 'house-view', 'night-waiting', 'house-reveal']) {
-        await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
-        await page.waitForTimeout(220);
-        const gapPx = await page.evaluate(() => {
-          const panel = document.querySelector('[data-testid="table-center-panel"]');
-          const bottomBar =
-            document.querySelector('[data-testid="mobile-latest-event"]') ??
-            document.querySelector('[data-testid="bottom-hand-tray"]');
-          if (!panel || !bottomBar) return 0;
-          const card = panel.firstElementChild?.firstElementChild ?? panel;
-          let lowestBottom = card.getBoundingClientRect().bottom;
-          for (const seat of Array.from(document.querySelectorAll('[data-testid^="desktop-seat-"]'))) {
-            lowestBottom = Math.max(lowestBottom, seat.getBoundingClientRect().bottom);
-          }
-          const barTop = bottomBar.getBoundingClientRect().top;
-          return Math.round(barTop - lowestBottom);
-        });
-        expect(gapPx, `${demo} at ${vp.width}x${vp.height} empty gap=${gapPx}px`).toBeLessThanOrEqual(48);
-      }
+    // 2. Status rings & glow (acting gold+glow, target crimson, deciding dimmed, zero status words)
+    await page.goto('/?demo=house-view', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    // No duplicate "YOUR HOUSE" pill above "Your House"
+    await expect(page.getByTestId('your-turn-badge')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Your House' })).toBeVisible();
+    // Waiting players are dimmed (opacity <= 0.5) and zero status words appear
+    const decidingAudit = await page.evaluate(() => {
+      const strip = document.querySelector('[data-testid="focus-player-strip"]');
+      const decider = document.querySelector('[data-testid="strip-player-3"]');
+      const ready = document.querySelector('[data-testid="strip-player-1"]');
+      return {
+        stripText: strip?.textContent ?? '',
+        deciderStatus: decider?.getAttribute('data-status'),
+        deciderOpacity: decider ? Number(getComputedStyle(decider).opacity) : 1,
+        readyOpacity: ready ? Number(getComputedStyle(ready).opacity) : 0,
+      };
+    });
+    expect(decidingAudit.deciderStatus).toBe('deciding');
+    expect(decidingAudit.deciderOpacity).toBeLessThanOrEqual(0.5);
+    expect(decidingAudit.readyOpacity).toBeGreaterThanOrEqual(0.95);
+    for (const forbidden of ['picking…', 'picked ✓', 'ready ✓', 'playing', 'target', 'done ✓']) {
+      expect(decidingAudit.stripText).not.toContain(forbidden);
     }
 
-    // 4. Dawn shows shortened Brush headline, House reveal tile grid for all players, and all deaths
+    // Acting player has gold ring + gold glow, target has crimson ring on 5p night strip
+    await page.goto('/?demo=night-5p-strip', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId('mobile-seat-2')).toHaveAttribute('data-status', 'acting');
+    await expect(page.getByTestId('mobile-seat-3')).toHaveAttribute('data-status', 'target');
+    const actingShadow = await page.getByTestId('mobile-seat-2').evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(actingShadow).toContain('221, 192, 125');
+
+    // Also check acting/target on laptop ring seats (1366x768)
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/?demo=night-5p-strip', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId('desktop-seat-2')).toHaveAttribute('data-status', 'acting');
+    await expect(page.getByTestId('desktop-seat-3')).toHaveAttribute('data-status', 'target');
+    const desktopActingShadow = await page
+      .getByTestId('desktop-seat-2')
+      .evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(desktopActingShadow).toContain('221, 192, 125');
+
+    // 3. Long 20-char one-word name checks (5p phone 390x844 <= 2 lines, 11p phone 360x740 1 line + no overlap/scroll, laptop 1366x768 1 line + full name in sheet)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?demo=long-name-5p', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(220);
+    const name5p = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="strip-player-name-1"]') as HTMLElement | null;
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return {
+        fontSize: parseFloat(cs.fontSize),
+        lineHeight: parseFloat(cs.lineHeight),
+        height: r.height,
+      };
+    });
+    expect(name5p).not.toBeNull();
+    expect(name5p!.fontSize).toBeGreaterThanOrEqual(12);
+    expect(name5p!.height).toBeLessThanOrEqual(name5p!.lineHeight * 2.35);
+
+    // 11 players at 360x740: single row, zero overlap, zero scroll, 1-line compact name
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/?demo=long-name-11p', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(220);
+    const strip11Audit = await page.evaluate(() => {
+      const strip = document.querySelector('[data-testid="focus-player-strip"]') as HTMLElement | null;
+      const items = Array.from(document.querySelectorAll('[data-testid^="strip-player-"]')).filter((el) =>
+        /^strip-player-\d+$/.test(el.getAttribute('data-testid') ?? ''),
+      );
+      const nameEl = document.querySelector('[data-testid="strip-player-name-1"]') as HTMLElement | null;
+      const rects = items.map((el) => el.getBoundingClientRect());
+      let overlaps = 0;
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i]!;
+          const b = rects[j]!;
+          if (a.left + a.width - 1 > b.left && b.left + b.width - 1 > a.left && a.top + a.height - 1 > b.top && b.top + b.height - 1 > a.top) {
+            overlaps++;
+          }
+        }
+      }
+      const ys = rects.map((r) => Math.round(r.top));
+      const ncs = nameEl ? getComputedStyle(nameEl) : null;
+      return {
+        count: items.length,
+        crowded: strip?.getAttribute('data-crowded'),
+        scrollOverflow: strip ? strip.scrollWidth - strip.clientWidth : 99,
+        maxRowDeltaY: ys.length ? Math.max(...ys) - Math.min(...ys) : 99,
+        overlaps,
+        nameHeight: nameEl?.getBoundingClientRect().height ?? 99,
+        nameLineHeight: ncs ? parseFloat(ncs.lineHeight) : 10,
+      };
+    });
+    expect(strip11Audit.count).toBe(11);
+    expect(strip11Audit.crowded).toBe('true');
+    expect(strip11Audit.scrollOverflow).toBeLessThanOrEqual(1);
+    expect(strip11Audit.maxRowDeltaY).toBeLessThanOrEqual(2);
+    expect(strip11Audit.overlaps).toBe(0);
+    expect(strip11Audit.nameHeight).toBeLessThanOrEqual(strip11Audit.nameLineHeight * 1.45);
+
+    // Laptop 1366x768 long name: 1 line with ellipsis on seat, full name in popup
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/?demo=long-name-5p', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(220);
+    const deskName = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="desktop-seat-name-1"]') as HTMLElement | null;
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        textOverflow: cs.textOverflow,
+        whiteSpace: cs.whiteSpace,
+        height: el.getBoundingClientRect().height,
+        lineHeight: parseFloat(cs.lineHeight),
+      };
+    });
+    expect(deskName?.textOverflow).toBe('ellipsis');
+    expect(deskName?.whiteSpace).toBe('nowrap');
+    expect(deskName!.height).toBeLessThanOrEqual(deskName!.lineHeight * 1.45);
+    await page.getByTestId('desktop-seat-notes-btn-1').click();
+    await expect(page.getByTestId('sheet-player-full-name')).toHaveText('MoonlitKatanaMasters');
+
+    // 4. Display name 20-char limit + live counter in Auth Sign Up and Profile
+    await page.goto('/?demo=auth', { waitUntil: 'networkidle' });
+    await page.getByTestId('auth-modal').getByRole('button', { name: 'Sign Up', exact: true }).click();
+    await expect(page.getByTestId('signup-display-name-counter')).toHaveText('0/20');
+    await page.getByPlaceholder('Shown at the table (max 20)').fill('MoonlitKatanaMastersEXTRA');
+    await expect(page.getByTestId('signup-display-name-counter')).toHaveText('20/20');
+
+    // 5. Dawn recap & Recent Events: ink lines & seals, ZERO left stripes, ZERO tinted fills, ZERO PRIVATE pills, crimson seal on every death
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?demo=house-reveal', { waitUntil: 'networkidle' });
     await page.waitForTimeout(250);
     await expect(page.getByTestId('dawn-headline')).toContainText('Lotus wins round 2');
     await expect(page.locator('[data-testid^="dawn-tile-"]')).toHaveCount(7);
-    await expect(page.getByTestId('dawn-recap-events')).toContainText('Ren judged Sora');
-    await expect(page.getByTestId('dawn-recap-events')).toContainText('Kenji killed Aiko');
+    const dawnStyleAudit = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="dawn-recap-row"]'));
+      return rows.map((row) => {
+        const cs = getComputedStyle(row);
+        return {
+          tone: row.getAttribute('data-event-tone'),
+          isPrivate: row.getAttribute('data-private') === 'true',
+          borderLeftWidth: cs.borderLeftWidth,
+          bg: cs.backgroundColor,
+          color: cs.color,
+          text: row.textContent?.trim() ?? '',
+          hasDeathSeal: Boolean(row.querySelector('[data-seal="death"]')),
+          hasCrossedEye: Boolean(row.querySelector('[data-icon="crossed-eye"]')),
+        };
+      });
+    });
+    expect(dawnStyleAudit.length).toBeGreaterThanOrEqual(3);
+    for (const r of dawnStyleAudit) {
+      expect(r.borderLeftWidth).toBe('0px');
+      expect(r.bg).toBe('rgba(0, 0, 0, 0)');
+      expect(r.text.toUpperCase().startsWith('PRIVATE')).toBe(false);
+      if (r.tone === 'KILL') expect(r.hasDeathSeal).toBe(true);
+      if (r.isPrivate) {
+        expect(r.hasCrossedEye).toBe(true);
+        expect(r.color).toBe('rgb(221, 192, 125)');
+      }
+    }
+
+    // Check Recent Events on laptop (1366x768) for the exact same ink-line & seal rules
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/?demo=house-reveal', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(250);
+    const recentAudit = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="recent-event-row"]'));
+      return rows.map((row) => {
+        const cs = getComputedStyle(row);
+        return {
+          tone: row.getAttribute('data-event-tone'),
+          isPrivate: row.getAttribute('data-private') === 'true',
+          borderLeftWidth: cs.borderLeftWidth,
+          bg: cs.backgroundColor,
+          color: cs.color,
+          text: row.textContent?.trim() ?? '',
+          hasDeathSeal: Boolean(row.querySelector('[data-seal="death"]')),
+          hasCrossedEye: Boolean(row.querySelector('[data-icon="crossed-eye"]')),
+        };
+      });
+    });
+    expect(recentAudit.length).toBeGreaterThanOrEqual(3);
+    for (const r of recentAudit) {
+      expect(r.borderLeftWidth).toBe('0px');
+      expect(r.bg).toBe('rgba(0, 0, 0, 0)');
+      expect(r.text.toUpperCase().startsWith('PRIVATE')).toBe(false);
+      if (r.tone === 'KILL') expect(r.hasDeathSeal).toBe(true);
+      if (r.isPrivate) {
+        expect(r.hasCrossedEye).toBe(true);
+        expect(r.color).toBe('rgb(221, 192, 125)');
+      }
+    }
+
+    // 6. Mounted scroll two-line frame at 390x844 + phone <= 48px vertical gap check
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?demo=house-view', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(220);
+    const phoneFrame = await page.evaluate(() => {
+      const el = document.querySelector('[data-scroll-frame="true"]');
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const after = getComputedStyle(el, '::after');
+      return {
+        borderRadius: cs.borderRadius,
+        outerBorderW: cs.borderTopWidth,
+        innerBorderW: after.borderTopWidth,
+        innerTop: after.top,
+      };
+    });
+    expect(phoneFrame).not.toBeNull();
+    expect(phoneFrame!.borderRadius).toBe('16px');
+    expect(phoneFrame!.outerBorderW).toBe('1px');
+    expect(phoneFrame!.innerBorderW).toBe('1px');
+    expect(phoneFrame!.innerTop).toBe('5px');
+
+    // Phone vertical gap <= 48px across key prompts at 360x740 & 390x844
+    for (const vp of [
+      { width: 360, height: 740 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      for (const demo of ['draft', 'house-view', 'night-waiting', 'house-reveal']) {
+        await page.goto(`/?demo=${demo}`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(200);
+        const gapPx = await page.evaluate(() => {
+          const panel = document.querySelector('[data-scroll-frame="true"]');
+          const bottomBar =
+            document.querySelector('[data-testid="mobile-latest-event"]') ??
+            document.querySelector('[data-testid="bottom-hand-tray"]');
+          if (!panel || !bottomBar) return 0;
+          return Math.round(bottomBar.getBoundingClientRect().top - panel.getBoundingClientRect().bottom);
+        });
+        expect(gapPx, `${demo} at ${vp.width}x${vp.height} empty gap=${gapPx}px`).toBeLessThanOrEqual(48);
+      }
+    }
+
+    // 7. Fitted & centered House panel on laptop (1366x768 & 1536x776): smaller than max box, centered within 2px, <= 48px padding on all sides
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1536, height: 776 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/?demo=house-view', { waitUntil: 'networkidle' });
+      await page.waitForTimeout(220);
+      await expect(page.getByTestId('your-turn-badge')).toHaveCount(0);
+      const houseAudit = await page.evaluate(() => {
+        const maxBox = document.querySelector('[data-testid="table-center-panel"]')?.getBoundingClientRect();
+        const panel = document.querySelector('[data-testid="house-view-panel"]');
+        const pr = panel?.getBoundingClientRect();
+        if (!maxBox || !panel || !pr) return null;
+        const children = Array.from(panel.children).map((c) => c.getBoundingClientRect());
+        const contentLeft = Math.min(...children.map((r) => r.left));
+        const contentRight = Math.max(...children.map((r) => r.right));
+        const contentTop = Math.min(...children.map((r) => r.top));
+        const contentBottom = Math.max(...children.map((r) => r.bottom));
+        return {
+          panelW: Math.round(pr.width),
+          panelH: Math.round(pr.height),
+          maxW: Math.round(maxBox.width),
+          maxH: Math.round(maxBox.height),
+          deltaCenterX: Math.abs(pr.left + pr.width / 2 - (maxBox.left + maxBox.width / 2)),
+          deltaCenterY: Math.abs(pr.top + pr.height / 2 - (maxBox.top + maxBox.height / 2)),
+          padLeft: Math.round(contentLeft - pr.left),
+          padRight: Math.round(pr.right - contentRight),
+          padTop: Math.round(contentTop - pr.top),
+          padBottom: Math.round(pr.bottom - contentBottom),
+        };
+      });
+      expect(houseAudit).not.toBeNull();
+      expect(houseAudit!.panelW).toBeLessThan(houseAudit!.maxW);
+      expect(houseAudit!.panelH).toBeLessThan(houseAudit!.maxH);
+      expect(houseAudit!.deltaCenterX).toBeLessThanOrEqual(2);
+      expect(houseAudit!.deltaCenterY).toBeLessThanOrEqual(2);
+      expect(houseAudit!.padLeft).toBeLessThanOrEqual(48);
+      expect(houseAudit!.padRight).toBeLessThanOrEqual(48);
+      expect(houseAudit!.padTop).toBeLessThanOrEqual(48);
+      expect(houseAudit!.padBottom).toBeLessThanOrEqual(48);
+    }
+
+    // 8. Pick target has NO duplicate "PICK A PLAYER" pill
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?demo=pick-target', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(200);
+    await expect(page.getByTestId('your-turn-badge')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Pick a player' })).toBeVisible();
   });
 
   for (const vp of DESKTOP_VIEWPORTS) {

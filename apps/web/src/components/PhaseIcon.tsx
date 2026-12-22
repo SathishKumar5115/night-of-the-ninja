@@ -96,3 +96,82 @@ export function ShurikenTokenIcon({ className = 'h-4 w-4 shrink-0' }: IconProps)
     />
   );
 }
+
+/** Open eye icon: everyone knows this fact (publicly exposed or revealed). */
+export function OpenEyeIcon({ className = 'h-3 w-3 shrink-0' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      data-icon="open-eye"
+    >
+      <path d="M1.8 10s3-5.2 8.2-5.2S18.2 10 18.2 10s-3 5.2-8.2 5.2S1.8 10 1.8 10Z" />
+      <circle cx="10" cy="10" r="2.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Crossed eye icon: only you know this fact (private peek / secret intel). */
+export function CrossedEyeIcon({ className = 'h-3 w-3 shrink-0' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      data-icon="crossed-eye"
+    >
+      <path d="M2.5 2.5 17.5 17.5" />
+      <path d="M8.3 5.05A8.4 8.4 0 0 1 10 4.8c5.2 0 8.2 5.2 8.2 5.2a14.4 14.4 0 0 1-2.85 3.35" />
+      <path d="M11.6 15A8.4 8.4 0 0 1 10 15.2c-5.2 0-8.2-5.2-8.2-5.2a14.5 14.5 0 0 1 3.2-3.6" />
+      <path d="M8.6 8.6a2.1 2.1 0 0 0 2.8 2.8" />
+    </svg>
+  );
+}
+
+/** White ninja blade glyph for crimson Death hanko seals. */
+export function BladeSealIcon({ className = 'h-3 w-3 shrink-0' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      data-icon="blade-seal"
+    >
+      <path d="M16.5 3.5 7.5 12.5" />
+      <path d="M16.5 3.5 14.5 8.5 11.5 5.5 16.5 3.5Z" fill="currentColor" />
+      <path d="M5.5 10.5 9.5 14.5" />
+      <path d="M6.5 13.5 3.5 16.5" />
+    </svg>
+  );
+}
+
+/** Star glyph for gold Honor hanko seals. */
+export function StarSealIcon({ className = 'h-3 w-3 shrink-0' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+      data-icon="star-seal"
+    >
+      <path d="M10 2.2 12.2 7.2 17.6 7.8 13.5 11.4 14.7 16.8 10 14 5.3 16.8 6.5 11.4 2.4 7.8 7.8 7.2 10 2.2Z" />
+    </svg>
+  );
+}

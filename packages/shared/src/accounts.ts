@@ -3,6 +3,7 @@ import type { NinjaCardKind } from './types.js';
 
 export const MIN_USERNAME_LENGTH = 3;
 export const MAX_USERNAME_LENGTH = 24;
+export const MAX_DISPLAY_NAME_LENGTH = 20;
 export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_PASSWORD_LENGTH = 128;
 export const MIN_STANDEE_ID = 1;
@@ -28,7 +29,10 @@ export const DisplayNameSchema = z
   .string()
   .trim()
   .min(1, 'Display name cannot be empty.')
-  .max(32, 'Display name must be at most 32 characters.');
+  .max(
+    MAX_DISPLAY_NAME_LENGTH,
+    `Display name must be at most ${MAX_DISPLAY_NAME_LENGTH} characters.`,
+  );
 
 export const AvatarStandeeSchema = z
   .number()

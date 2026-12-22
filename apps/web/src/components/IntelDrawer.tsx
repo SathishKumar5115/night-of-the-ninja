@@ -6,8 +6,10 @@ import type {
   PublicPlayerView,
 } from '@notn/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery.js';
-import { isSystemNoiseLog } from '../lib/log-format.js';
+import { classifyLogTone, isSystemNoiseLog } from '../lib/log-format.js';
 import { formatCardLabel, formatHouse } from '../lib/theme.js';
+import { InkRule, LogEventMark } from './LogMark.js';
+import { CrossedEyeIcon } from './PhaseIcon.js';
 
 interface IntelDrawerProps {
   open: boolean;
@@ -125,23 +127,28 @@ export function IntelDrawer({
           No private peeks this round yet.
         </p>
       ) : (
-        <ul className="mt-2 space-y-1.5">
-          {knowledge.map((k) => {
+        <ul className="mt-2">
+          {knowledge.map((k, idx) => {
             const formatted = formatKnowledge(k, players);
             return (
-              <li
-                key={k.id}
-                className="paper-sheet rounded-lg border border-gold-seal/45 px-2.5 py-2 text-xs text-moon-cream"
-              >
-                <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                  Private
-                </span>
-                <span>{formatted.text}</span>
-                {formatted.staleAfterSwap && (
-                  <span className="ml-1.5 inline-block rounded bg-seal-crimson/40 px-1.5 py-0.5 text-[0.58rem] font-semibold text-moon-cream">
-                    seen before a swap
+              <li key={k.id}>
+                {idx > 0 && <InkRule />}
+                <div className="flex items-start gap-2.5 py-2 text-xs leading-snug text-gold-bright">
+                  <span
+                    className="flex h-[22px] w-[22px] shrink-0 items-center justify-center"
+                    data-seal="private"
+                  >
+                    <CrossedEyeIcon className="h-4 w-4 text-gold-bright" />
                   </span>
-                )}
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    <span>{formatted.text}</span>
+                    {formatted.staleAfterSwap && (
+                      <span className="ml-1.5 inline-block text-[0.65rem] font-semibold text-rose-300">
+                        (seen before a swap)
+                      </span>
+                    )}
+                  </div>
+                </div>
               </li>
             );
           })}
@@ -173,29 +180,34 @@ export function IntelDrawer({
           No actions logged yet.
         </p>
       ) : (
-        <ul className="mt-2 space-y-1.5">
-          {[...visibleLog].reverse().map((entry) => (
-            <li
-              key={entry.id}
-              className={`rounded-lg px-2.5 py-1.5 text-xs ${
-                entry.isPrivate
-                  ? 'border border-gold-seal/45 bg-night-slate/90 text-moon-cream'
-                  : 'border border-night-rim/35 bg-night-deep/55 text-moon-muted'
-              }`}
-            >
-              {entry.round > 0 && (
-                <span className="mr-1.5 rounded bg-night-indigo/90 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-moon-dim">
-                  R{entry.round}
-                </span>
-              )}
-              {entry.isPrivate && (
-                <span className="mr-1.5 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 text-[0.58rem] font-extrabold uppercase text-gold-bright">
-                  Private
-                </span>
-              )}
-              {entry.text}
-            </li>
-          ))}
+        <ul className="mt-2">
+          {[...visibleLog].reverse().map((entry, idx) => {
+            const tone = classifyLogTone(entry);
+            return (
+              <li key={entry.id}>
+                {idx > 0 && <InkRule />}
+                <div
+                  data-event-tone={tone}
+                  data-private={entry.isPrivate ? 'true' : 'false'}
+                  className={`flex items-start gap-2.5 py-2 text-xs leading-snug ${
+                    tone === 'PRIVATE' || tone === 'HONOR'
+                      ? 'font-medium text-gold-bright'
+                      : 'text-moon-cream'
+                  }`}
+                >
+                  <LogEventMark entry={entry} tone={tone} />
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    {entry.round > 0 && (
+                      <span className="mr-1.5 font-mono text-[0.64rem] font-bold text-moon-dim">
+                        R{entry.round}
+                      </span>
+                    )}
+                    <span>{entry.text}</span>
+                  </div>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -266,9 +278,7 @@ export function IntelDrawer({
                 data-testid="intel-tab-events"
                 onClick={() => setActiveTab('events')}
                 className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold transition ${
-                  activeTab === 'events'
-                    ? 'btn-seal'
-                    : 'btn-tab'
+                  activeTab === 'events' ? 'btn-seal' : 'btn-tab'
                 }`}
               >
                 Events ({log.length})
@@ -280,9 +290,7 @@ export function IntelDrawer({
                 data-testid="intel-tab-intel"
                 onClick={() => setActiveTab('intel')}
                 className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold transition ${
-                  activeTab === 'intel'
-                    ? 'btn-seal'
-                    : 'btn-tab'
+                  activeTab === 'intel' ? 'btn-seal' : 'btn-tab'
                 }`}
               >
                 My intel ({knowledge.length})

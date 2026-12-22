@@ -6,8 +6,8 @@ import {
   formatCompactLog,
   getLogGroupLabel,
   isSystemNoiseLog,
-  type LogEventTone,
 } from '../lib/log-format.js';
+import { InkRule, LogEventMark } from './LogMark.js';
 
 interface DesktopRecentEventsProps {
   log: PublicLogEntry[];
@@ -27,27 +27,11 @@ interface MobileRecentEventsProps {
   compactSingleLine?: boolean;
 }
 
-function leftEdgeClass(tone: LogEventTone): string {
-  switch (tone) {
-    case 'KILL':
-      return 'border-l-seal-crimson';
-    case 'HONOR':
-      return 'border-l-gold-seal';
-    case 'PRIVATE':
-      return 'border-l-gold-bright bg-night-slate/65';
-    default:
-      return 'border-l-night-rim';
-  }
-}
-
 /**
- * Always-visible recent events side panel on laptop (>= 1024px, >= 256px wide, last 10 events)
- * and tablet landscape (768-1023px landscape, 240px wide).
- * Features:
- * - Ink-brush gold divider between entries (~6px vertical padding)
- * - 3px left color edge by event type (kill crimson, honor gold, private gold, neutral rim)
- * - Grouped by Round & Night/Dawn headers
- * - Soft 3-second gold highlight on newly arrived top event (respects Reduce Motion)
+ * Always-visible recent events side panel on laptop (>= 1024px, 288px wide)
+ * and tablet landscape (240px wide).
+ * Uses ink rules, crimson/gold hanko seals, and gold crossed eye for private lines
+ * (zero tinted fills, zero left stripes, zero PRIVATE pill boxes).
  */
 export function DesktopRecentEventsColumn({
   log,
@@ -74,7 +58,6 @@ export function DesktopRecentEventsColumn({
     return undefined;
   }, [newestId]);
 
-  // Group newest-first entries by Round & Night/Dawn/Draft
   const groups: Array<{ label: string; entries: PublicLogEntry[] }> = [];
   for (const entry of recent) {
     const label = getLogGroupLabel(entry.round, entry.phase);
@@ -124,25 +107,27 @@ export function DesktopRecentEventsColumn({
                     const isFresh = highlightedId === entry.id;
                     return (
                       <li key={entry.id}>
-                        {idx > 0 && <div className="ink-brush-divider" aria-hidden="true" />}
+                        {idx > 0 && <InkRule />}
                         <div
+                          data-testid="recent-event-row"
                           data-event-tone={tone}
-                          className={`border-l-[3px] py-1.5 pl-2.5 pr-1.5 text-[0.72rem] leading-snug transition-colors duration-700 ${leftEdgeClass(
-                            tone,
-                          )} ${
-                            isFresh
-                              ? 'rounded-r-md bg-gold-seal/22 text-moon-cream'
-                              : entry.isPrivate
-                                ? 'rounded-r-md text-moon-cream'
-                                : 'text-moon-muted'
+                          data-private={entry.isPrivate ? 'true' : 'false'}
+                          className={`flex items-center gap-2 px-1 py-1.5 text-[0.76rem] leading-snug transition-colors duration-700 ${
+                            tone === 'PRIVATE'
+                              ? 'font-medium text-gold-bright'
+                              : tone === 'KILL'
+                                ? 'font-medium text-moon-cream'
+                                : tone === 'HONOR'
+                                  ? 'font-medium text-gold-bright'
+                                  : isFresh
+                                    ? 'font-medium text-moon-cream'
+                                    : 'text-moon-cream/90'
                           }`}
                         >
-                          {entry.isPrivate && (
-                            <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.55rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                              Private
-                            </span>
-                          )}
-                          <span>{formatCompactLog(entry)}</span>
+                          <LogEventMark entry={entry} tone={tone} compact />
+                          <span className="min-w-0 flex-1">
+                            {formatCompactLog(entry)}
+                          </span>
                         </div>
                       </li>
                     );
@@ -160,8 +145,8 @@ export function DesktopRecentEventsColumn({
 }
 
 /**
- * Multi-line recent-events strip above the hand tray on phones (last 3 events)
- * and tablet portrait (last 2 events). Newest on top, slides in, tap or swipe up opens full log.
+ * Recent-events bar on phones (1 line) and tablet portrait (up to 2 lines).
+ * Uses seals & gold crossed eye for private lines, no PRIVATE pill boxes.
  */
 export function MobileRecentEventsStrip({
   log,
@@ -175,6 +160,7 @@ export function MobileRecentEventsStrip({
 
   if (compactSingleLine) {
     const latest = recent[0] ?? null;
+    const latestTone = latest ? classifyLogTone(latest) : null;
     return (
       <button
         type="button"
@@ -182,15 +168,19 @@ export function MobileRecentEventsStrip({
         data-compact-focus="true"
         aria-label="Latest event. Tap to open full log."
         onClick={onOpenFullLog}
-        className="relative z-20 flex h-[calc(28px+env(safe-area-inset-bottom,0px))] w-full shrink-0 items-center justify-between gap-2 border-t border-night-rim/55 bg-night-indigo/94 px-3 pb-[env(safe-area-inset-bottom,0px)] text-left text-[0.68rem] text-moon-cream backdrop-blur-md transition hover:bg-night-slate/92"
+        className="relative z-20 flex h-[calc(28px+env(safe-area-inset-bottom,0px))] w-full shrink-0 items-center justify-between gap-2 border-t border-night-rim/55 bg-night-indigo/94 px-3 pb-[env(safe-area-inset-bottom,0px)] text-left text-[0.7rem] text-moon-cream backdrop-blur-md transition hover:bg-night-slate/92"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {latest?.isPrivate && (
-            <span className="shrink-0 rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-px text-[0.52rem] font-extrabold uppercase tracking-wider text-gold-bright">
-              Private
-            </span>
+          {latest && (
+            <LogEventMark entry={latest} tone={latestTone ?? undefined} compact />
           )}
-          <span className="truncate font-medium">
+          <span
+            className={`truncate font-medium ${
+              latestTone === 'PRIVATE' || latestTone === 'HONOR'
+                ? 'text-gold-bright'
+                : 'text-moon-cream'
+            }`}
+          >
             {latest ? formatCompactLog(latest) : ''}
           </span>
         </div>
@@ -239,27 +229,34 @@ export function MobileRecentEventsStrip({
       {recent.length === 0 ? (
         <p className="text-[0.7rem] text-moon-dim">No events yet</p>
       ) : (
-        <ul className="space-y-1">
-          {recent.map((entry, idx) => (
-            <motion.li
-              key={entry.id}
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2 }}
-              className={`line-clamp-2 text-[0.7rem] leading-snug ${
-                idx === 0
-                  ? 'font-semibold text-moon-cream'
-                  : 'text-moon-muted/90'
-              }`}
-            >
-              {entry.isPrivate && (
-                <span className="mr-1.5 inline-block rounded border border-gold-seal/65 bg-gold-seal/20 px-1 py-0.5 align-middle text-[0.52rem] font-extrabold uppercase tracking-wider text-gold-bright">
-                  Private
-                </span>
-              )}
-              <span>{formatCompactLog(entry)}</span>
-            </motion.li>
-          ))}
+        <ul>
+          {recent.map((entry, idx) => {
+            const tone = classifyLogTone(entry);
+            return (
+              <motion.li
+                key={entry.id}
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                {idx > 0 && <InkRule />}
+                <div
+                  className={`flex items-center gap-2 py-1 text-[0.72rem] leading-snug ${
+                    tone === 'PRIVATE' || tone === 'HONOR'
+                      ? 'font-semibold text-gold-bright'
+                      : idx === 0
+                        ? 'font-semibold text-moon-cream'
+                        : 'text-moon-cream/85'
+                  }`}
+                >
+                  <LogEventMark entry={entry} tone={tone} compact />
+                  <span className="line-clamp-2 min-w-0 flex-1">
+                    {formatCompactLog(entry)}
+                  </span>
+                </div>
+              </motion.li>
+            );
+          })}
         </ul>
       )}
     </div>

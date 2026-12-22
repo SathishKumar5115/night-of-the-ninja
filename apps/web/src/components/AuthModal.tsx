@@ -17,6 +17,7 @@ export function AuthModal({
 }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,9 +31,10 @@ export function AuthModal({
     try {
       const user =
         mode === 'signup'
-          ? await signupAccount(username, password)
+          ? await signupAccount(username, password, displayName)
           : await loginAccount(username, password);
       setUsername('');
+      setDisplayName('');
       setPassword('');
       onAuthenticated(user);
       onClose();
@@ -123,6 +125,28 @@ export function AuthModal({
               className="paper-input mt-1 w-full px-3.5 py-2.5 text-sm"
             />
           </label>
+
+          {mode === 'signup' && (
+            <label className="block">
+              <span className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-moon-muted">
+                <span>Display Name (optional)</span>
+                <span
+                  data-testid="signup-display-name-counter"
+                  className="font-mono text-[0.68rem] text-moon-dim"
+                >
+                  {displayName.length}/20
+                </span>
+              </span>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value.slice(0, 20))}
+                maxLength={20}
+                placeholder="Shown at the table (max 20)"
+                className="paper-input mt-1 w-full px-3.5 py-2.5 text-sm"
+              />
+            </label>
+          )}
 
           <label className="block">
             <span className="text-xs font-semibold uppercase tracking-wider text-moon-muted">

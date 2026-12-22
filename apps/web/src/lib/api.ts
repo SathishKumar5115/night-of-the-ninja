@@ -82,10 +82,16 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 export async function signupAccount(
   username: string,
   password: string,
+  displayName?: string,
 ): Promise<AuthUser> {
+  const trimmedDisplay = displayName?.trim();
   const data = await requestJson<{ user: AuthUser }>('/api/auth/signup', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      username,
+      password,
+      ...(trimmedDisplay ? { displayName: trimmedDisplay } : {}),
+    }),
   });
   return data.user;
 }

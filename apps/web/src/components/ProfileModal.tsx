@@ -390,14 +390,20 @@ export function ProfileModal({
                   </h3>
                   <form onSubmit={handleSaveProfile} className="space-y-3">
                     <label className="block">
-                      <span className="text-xs font-semibold text-moon-muted">
-                        Public Display Name
+                      <span className="flex items-center justify-between text-xs font-semibold text-moon-muted">
+                        <span>Public Display Name</span>
+                        <span
+                          data-testid="profile-display-name-counter"
+                          className="font-mono text-[0.68rem] text-moon-dim"
+                        >
+                          {editDisplayName.length}/20
+                        </span>
                       </span>
                       <input
                         type="text"
                         value={editDisplayName}
-                        onChange={(e) => setEditDisplayName(e.target.value)}
-                        maxLength={32}
+                        onChange={(e) => setEditDisplayName(e.target.value.slice(0, 20))}
+                        maxLength={20}
                         required
                         className="paper-input mt-1 w-full px-3 py-2 text-sm"
                       />

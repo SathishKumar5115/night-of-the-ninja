@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import type { PlayerGameView, PublicPlayerView } from '@notn/shared';
+import type { NinjaCard, PlayerGameView, PublicPlayerView } from '@notn/shared';
 import { DEFAULT_ROOM_SETTINGS } from '@notn/shared';
-import { buildSeatNotes } from '../seat-notes.js';
+import { buildSeatNotes, formatHouseShort } from '../seat-notes.js';
+
+const TROUBLEMAKER_3: NinjaCard = {
+  id: 'troublemaker-3',
+  kind: 'TROUBLEMAKER',
+  category: 'TRICKSTER',
+  name: 'Troublemaker',
+  initiative: 3,
+  description: "Look at another player's HOUSE card. You may reveal it.",
+};
+
+const SPY_2: NinjaCard = {
+  id: 'spy-2',
+  kind: 'SPY',
+  category: 'SPY',
+  name: 'Spy',
+  initiative: 2,
+  description: "Look at another player's HOUSE card.",
+};
 
 function makeView(overrides?: Partial<PlayerGameView>): PlayerGameView {
   const players: PublicPlayerView[] = [
@@ -25,6 +43,19 @@ function makeView(overrides?: Partial<PlayerGameView>): PlayerGameView {
       connected: true,
       alive: true,
       tokenCount: 1,
+      revealedHouse: null,
+      playedCards: [],
+      handCount: 2,
+      finalTokens: null,
+      finalScore: null,
+    },
+    {
+      id: 'p3',
+      name: 'Bot 3',
+      seat: 2,
+      connected: true,
+      alive: true,
+      tokenCount: 0,
       revealedHouse: null,
       playedCards: [],
       handCount: 2,
@@ -67,8 +98,8 @@ function makeView(overrides?: Partial<PlayerGameView>): PlayerGameView {
   };
 }
 
-describe('buildSeatNotes deduplication and phone/tablet strip rings', () => {
-  it('deduplicates repeated private House facts for the same seat and keeps the newest source', () => {
+describe('buildSeatNotes deduplication, eye badges, and played-card public facts', () => {
+  it('deduplicates repeated private House facts and emits a private crossed-eye badge', () => {
     const crane2 = { id: 'crane-2', house: 'CRANE' as const, rank: 2 as const };
     const view = makeView({
       self: {
@@ -107,10 +138,15 @@ describe('buildSeatNotes deduplication and phone/tablet strip rings', () => {
     expect(summary.privateNotes[0]!.text).toBe('Crane #2');
     expect(summary.privateNotes[0]!.sourceText).toBe('From your Troublemaker, night 3');
     expect(summary.privateNotes[0]!.staleAfterSwap).toBe(false);
-    expect(summary.stripRing).toEqual({ style: 'dashed', house: 'CRANE' });
+    expect(summary.houseIntel).toEqual({
+      visibility: 'private',
+      houseCard: crane2,
+      staleAfterSwap: false,
+    });
+    expect(formatHouseShort(crane2)).toBe('Crane 2');
   });
 
-  it('uses a solid ring when a House is publicly revealed, even if the viewer also has private intel', () => {
+  it('prefers public open-eye badge when a House is publicly revealed, even with private intel', () => {
     const lotus1 = { id: 'lotus-1', house: 'LOTUS' as const, rank: 1 as const };
     const view = makeView({
       self: {
@@ -136,10 +172,13 @@ describe('buildSeatNotes deduplication and phone/tablet strip rings', () => {
     view.players[1]!.revealedHouse = lotus1;
 
     const summary = buildSeatNotes(view.players[1]!, view, null);
-    expect(summary.stripRing).toEqual({ style: 'solid', house: 'LOTUS' });
+    expect(summary.houseIntel).toEqual({
+      visibility: 'public',
+      houseCard: lotus1,
+    });
   });
 
-  it('uses a gold dashed ring when only non-House private intel (token peek) exists', () => {
+  it('shows no House eye badge when only non-House private intel (token peek) exists', () => {
     const view = makeView({
       self: {
         id: 'p1',
@@ -164,6 +203,30 @@ describe('buildSeatNotes deduplication and phone/tablet strip rings', () => {
     });
 
     const summary = buildSeatNotes(view.players[1]!, view, null);
-    expect(summary.stripRing).toEqual({ style: 'dashed', house: null });
+    expect(summary.houseIntel).toBeNull();
+    expect(summary.privateNotes).toHaveLength(1);
+    expect(summary.privateNotes[0]!.detailText).toContain('Honor token #1: 4 pts');
+  });
+
+  it('lists played cards by full name with target in Everyone Knows and hover tooltip', () => {
+    const view = makeView({
+      log: [
+        {
+          id: 'l-1',
+          round: 1,
+          phase: 'NIGHT_TRICKSTER',
+          timestamp: 1000,
+          text: "Bot 3's Troublemaker exposes Bot 2: Crane #1",
+          isPrivate: false,
+        },
+      ],
+    });
+    view.players[2]!.playedCards = [SPY_2, TROUBLEMAKER_3];
+
+    const summary = buildSeatNotes(view.players[2]!, view, null);
+    expect(summary.publicNotes).toContain('Played Spy #2');
+    expect(summary.publicNotes).toContain('Played Troublemaker #3 on Bot 2');
+    expect(summary.publicFacts.filter((f) => f.card)).toHaveLength(2);
+    expect(summary.tooltipText).toContain('Played Troublemaker #3 on Bot 2');
   });
 });
